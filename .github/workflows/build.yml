@@ -4,8 +4,9 @@ name: build
 # 自动发布：推送（合并）到 main 时，若 agent/Cargo.toml 的版本 X.Y.Z 还没有 vX.Y.Z 标签，
 #   全部平台编译通过后就在这次提交上建标签并发 Release（只需改版本号再合并，不用手动打标签）
 # 推送 v* 标签（如 v0.2.0）：同样创建 GitHub Release 并附上所有文件
-# Mac 编译机：仓库变量 MACOS_RUNNER 设为 JSON 标签数组（如 ["self-hosted","macOS","ARM64"]）时，
+# Mac 编译机：仓库变量 MACOS_RUNNER 设为自托管 runner 的标签（如 rdesk-mac）或 JSON 标签数组（如 ["self-hosted","macOS","ARM64"]）时，
 #   darwin 任务改在自托管 Mac 上跑（GitHub 托管的 macos-15 常排不上队）；PR 构建仍用托管机，不在自己的 Mac 上跑外部代码
+# 托管 Mac 排不上队被取消时，retry-macos.yml 自动重跑最多 2 次；还不行就在 Mac 上跑 scripts/mac-release.sh --upload 补包
 # 桌面 App 安装包（rdesk-desktop-*，Tauri）：macOS .dmg、Windows 安装程序、Linux .deb/.AppImage，版本号取 agent/Cargo.toml
 on:
   push:
@@ -101,7 +102,7 @@ jobs:
   # Rust 服务端（瘦构建：只含 server feature，不含采集/编码/键鼠依赖），部署到服务器用这个
   server:
     name: server ${{ matrix.name }}
-    runs-on: ${{ startsWith(matrix.name, 'darwin') && vars.MACOS_RUNNER != '' && github.event_name != 'pull_request' && fromJSON(vars.MACOS_RUNNER) || matrix.os }}
+    runs-on: ${{ startsWith(matrix.name, 'darwin') && vars.MACOS_RUNNER != '' && github.event_name != 'pull_request' && (startsWith(vars.MACOS_RUNNER, '[') && fromJSON(vars.MACOS_RUNNER) || vars.MACOS_RUNNER) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -144,7 +145,7 @@ jobs:
   # 一体化客户端：Agent + 内置服务端（rdesk-agent server ...）
   agent:
     name: agent ${{ matrix.name }}
-    runs-on: ${{ startsWith(matrix.name, 'darwin') && vars.MACOS_RUNNER != '' && github.event_name != 'pull_request' && fromJSON(vars.MACOS_RUNNER) || matrix.os }}
+    runs-on: ${{ startsWith(matrix.name, 'darwin') && vars.MACOS_RUNNER != '' && github.event_name != 'pull_request' && (startsWith(vars.MACOS_RUNNER, '[') && fromJSON(vars.MACOS_RUNNER) || vars.MACOS_RUNNER) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:

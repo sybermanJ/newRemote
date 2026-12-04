@@ -1,0 +1,33 @@
+name: retry-macos
+
+# GitHub 的 macOS 机器排不到时，任务会等到超时被取消（不是编译失败）。
+# build 结束、只有 macOS 任务被“取消”且没有编译失败时，自动重跑失败/取消的任务，最多重跑 2 次。
+# 其他任务也被取消（多半是同分支有新推送，旧构建被 concurrency 取消）则不重跑。
+on:
+  workflow_run:
+    workflows: [build]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  rerun:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-latest
+    steps:
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          REPO: ${{ github.repository }}
+        run: |
+          jobs=$(gh api "repos/$REPO/actions/runs/$RUN/jobs?per_page=100" --jq '[.jobs[] | select(.name != "release") | {name, conclusion}]')
+          echo "任务结果：$jobs"
+          if echo "$jobs" | jq -e 'any(.conclusion == "failure")' >/dev/null; then echo "有任务编译失败，不自动重跑"; exit 0; fi
+          if ! echo "$jobs" | jq -e 'any(.conclusion == "cancelled")' >/dev/null; then echo "没有被取消的任务"; exit 0; fi
+          if echo "$jobs" | jq -e 'any(.conclusion == "cancelled" and (.name | test("darwin") | not))' >/dev/null; then
+            echo "非 macOS 任务也被取消（多半被新推送取代），不重跑"; exit 0
+          fi
+          gh run rerun "$RUN" --failed --repo "$REPO"
+          echo "已重跑被取消的 macOS 任务"

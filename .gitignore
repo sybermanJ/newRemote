@@ -11,3 +11,4 @@ _to_delete/
 .DS_Store
 # 服务端域数据（含密码哈希）
 rdesk-data/
+dist-mac/
