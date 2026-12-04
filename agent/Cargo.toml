@@ -9,7 +9,7 @@ tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"], optional = true }
 anyhow = { version = "1", optional = true }
 str0m = { version = "0.26", optional = true }
 openh264 = { version = "0.9", optional = true }
@@ -47,8 +47,8 @@ xcap = { version = "0.9", optional = true }
 # 键鼠：Linux 上 enigo 默认走纯 Rust 的 x11rb + XTest，无系统库依赖
 [target.'cfg(any(windows, target_os = "macos", target_os = "linux"))'.dependencies]
 enigo = { version = "0.6", optional = true }
-# 剪贴板：Linux 上同样走纯 Rust 的 x11rb；关闭 image-data 等默认特性，只同步文本
-arboard = { version = "3", default-features = false, optional = true }
+# 剪贴板：Linux 上同样走纯 Rust 的 x11rb；同步文字、富文本、图片（image-data）与文件列表
+arboard = { version = "3.7", default-features = false, features = ["image-data"], optional = true }
 
 # Windows：鼠标绝对坐标需覆盖整个虚拟桌面（多显示器），enigo 只映射主显示器，这里直接调 SendInput
 [target.'cfg(windows)'.dependencies]

@@ -80,7 +80,10 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
   发 `cert{cert:{body,sig},trust,revoked}`（只发给带 pk 的 Agent，在线时每天换新）；集群里域在别的节点时经 `sign/signr` 代签
 - 键盘按物理键位：`key_down/up{key,code}`（code 为 KeyboardEvent.code，Agent 优先按 code 映射，旧控制端只发 key 时按 key 兜底）；Mac 控制非 Mac 时网页把 ⌘ 换成 Ctrl；
   `type_text{text}` 直接输入文字（中文）；`release_all` 松开所有按键（失焦/断开时）
-- 剪贴板：查看端 → Agent `clipboard_set{text,paste}`（paste=true 写入后按一次粘贴键）；Agent → 查看端 `clipboard{text}`（有画面会话时每秒检查，变化才发，开始查看前的内容不发）
+- 剪贴板（clipboard.rs，文字/富文本/图片/文件）：查看端 → Agent `clipboard_set{text,html?,paste}` / `{image(base64 PNG),paste}` / `{files:[被控端路径],paste}`（paste=true 写入后按一次粘贴键）；
+  本机粘贴的文件先 `file_put{clip:true}` 传到被控端临时目录 rdesk-clip/<fid>/（一天后清理），传完再 `clipboard_set{files}`；
+  Agent → 查看端 `clipboard{text,html?}` / `{image,w,h}`（PNG ≤8MB）/ `{files:[{path,name,size,dir}],text}`（文件由网页按路径 file_get 下载）；有画面会话时每秒检查，变化才发，开始查看前的内容不发；
+  优先级 文件 > 文字 > 图片。e2e：`scripts/e2e/clip.sh`
 - 被控策略 `--access auto|ask|deny`（默认 auto，2026-12-02 Micky 确认，仅通知不确认）：ask/deny 下控制类消息先被拦截，Agent 发 `access_pending` / `access_granted`；
   Agent → 服务端 `kick_viewers{msg}`（本机状态页“断开所有控制”、拒绝、禁止）→ 服务端向查看端发 `kicked{msg}` 后 1.5 秒断开
 - 设备 ID + 访问密码（见 docs/id-password.md）：`/ws/pview?id=&name=` 无需登录，Agent 带 `pw=1` 才支持；SPAKE2 在两端客户端之间校验，服务器只转发 `pw_*`；

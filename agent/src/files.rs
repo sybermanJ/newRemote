@@ -66,6 +66,23 @@ fn default_dir() -> PathBuf {
     }
 }
 
+/// 经剪贴板传来的文件的临时目录：系统临时目录/rdesk-clip/<fid>/，顺带清理一天前的旧目录
+fn clip_dir(fid: &str) -> std::io::Result<PathBuf> {
+    let root = std::env::temp_dir().join("rdesk-clip");
+    if let Ok(rd) = fs::read_dir(&root) {
+        for e in rd.flatten() {
+            let old = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).map(|d| d > Duration::from_secs(86400)).unwrap_or(false);
+            if old {
+                let _ = fs::remove_dir_all(e.path());
+            }
+        }
+    }
+    let id: String = fid.chars().filter(|c| c.is_ascii_alphanumeric()).take(40).collect();
+    let d = root.join(if id.is_empty() { "x".into() } else { id });
+    fs::create_dir_all(&d)?;
+    Ok(d)
+}
+
 /// 只取文件名部分，去掉路径分隔符、控制字符和 Windows 不允许的字符
 pub fn safe_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
@@ -143,7 +160,16 @@ impl Files {
                 }
             }
             "file_put" => {
-                let dir = Some(s(v, "dir", 4096)).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(default_dir);
+                // clip=true：控制端粘贴文件到本机剪贴板，先放进临时目录（每个文件一个子目录，保留原文件名）
+                let clip = v["clip"].as_bool().unwrap_or(false).then(|| clip_dir(&fid));
+                let dir = match clip {
+                    Some(Ok(d)) => d,
+                    Some(Err(e)) => {
+                        send(out, json!({"type": "file_error", "fid": fid, "msg": format!("无法创建临时目录：{e}")}));
+                        return true;
+                    }
+                    None => Some(s(v, "dir", 4096)).filter(|d| !d.is_empty()).map(PathBuf::from).filter(|d| d.is_dir()).unwrap_or_else(default_dir),
+                };
                 let path = unique(&dir, &safe_name(&s(v, "name", 1000)));
                 match File::create(&path) {
                     Ok(file) => {
@@ -290,6 +316,24 @@ mod tests {
         assert_eq!(safe_name("a<b>:c?.txt"), "abc.txt");
         assert_eq!(safe_name(".."), "未命名文件");
         assert_eq!(safe_name(""), "未命名文件");
+    }
+
+    #[test]
+    fn clip_upload_goes_to_temp() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut f = Files::default();
+        let fid = format!("c{}", std::process::id());
+        f.handle(&json!({"type": "file_put", "fid": fid, "name": "截图.png", "size": 3, "dir": "/不存在", "clip": true}), &tx);
+        let ack: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        let path = PathBuf::from(ack["path"].as_str().unwrap());
+        assert_eq!(path, std::env::temp_dir().join("rdesk-clip").join(&fid).join("截图.png"));
+        f.handle(&json!({"type": "file_chunk", "fid": fid, "off": 0, "data": B64.encode(b"abc")}), &tx);
+        f.handle(&json!({"type": "file_end", "fid": fid}), &tx);
+        let _ = rx.try_recv();
+        let done: serde_json::Value = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert_eq!(done["type"], "file_done");
+        assert_eq!(fs::read(&path).unwrap(), b"abc");
+        let _ = fs::remove_dir_all(path.parent().unwrap());
     }
 
     #[test]

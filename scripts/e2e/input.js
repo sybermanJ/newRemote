@@ -88,9 +88,9 @@ async function typeKeys(page, text) {
   await typeKeys(page, `printf '\\033]52;c;%s\\a' $(printf 'remote-clip-' | base64)`);
   await page.keyboard.press('Enter');
   try {
-    await page.waitForFunction(() => remoteClip === 'remote-clip-', null, { timeout: 8000 });
+    await page.waitForFunction(() => remoteClip.text === 'remote-clip-', null, { timeout: 8000 });
     check('远端剪贴板同步到控制端', (await page.textContent('#clipRemote')) === 'remote-clip-');
-  } catch { check('远端剪贴板同步到控制端', false, await page.evaluate(() => remoteClip)); }
+  } catch { check('远端剪贴板同步到控制端', false, await page.evaluate(() => remoteClip.text)); }
 
   // 4) 本机剪贴板 → 远端：Ctrl+V 粘贴
   await page.click('#clipX');
@@ -123,16 +123,16 @@ async function typeKeys(page, text) {
   // 输出行是第 2 行（第 1 行是命令），beta 从第 7 列开始
   let p = at(7, 1);
   await page.mouse.move(p.x, p.y); await page.mouse.dblclick(p.x, p.y);
-  try { await page.waitForFunction(() => remoteClip === 'beta', null, { timeout: 6000 }); check('鼠标双击选词', true); }
-  catch { check('鼠标双击选词', false, JSON.stringify(await page.evaluate(() => remoteClip))); }
+  try { await page.waitForFunction(() => remoteClip.text === 'beta', null, { timeout: 6000 }); check('鼠标双击选词', true); }
+  catch { check('鼠标双击选词', false, JSON.stringify(await page.evaluate(() => remoteClip.text))); }
   await page.waitForTimeout(800);   // 避开 xterm 的多击判定时间，否则下一次按下会算成三击（选整行）
   // 拖到行尾之后：xterm 选到行末并去掉尾部空格，不依赖精确的字符宽度
   const a = at(0, 1), b = at(40, 1);
   await page.mouse.move(a.x, a.y); await page.mouse.down();
   for (let i = 1; i <= 10; i++) await page.mouse.move(a.x + (b.x - a.x) * i / 10, a.y, { steps: 1 });
   await page.mouse.up();
-  try { await page.waitForFunction(() => (remoteClip || '').trim() === 'alpha beta gamma', null, { timeout: 6000 }); check('鼠标拖动选择', true); }
-  catch { check('鼠标拖动选择', false, JSON.stringify(await page.evaluate(() => remoteClip))); }
+  try { await page.waitForFunction(() => (remoteClip.text || '').trim() === 'alpha beta gamma', null, { timeout: 6000 }); check('鼠标拖动选择', true); }
+  catch { check('鼠标拖动选择', false, JSON.stringify(await page.evaluate(() => remoteClip.text))); }
 
   // 7) 右键、中键、滚轮：在 xterm 里运行鼠标事件记录器，检查远端收到的按钮编号与位置
   await page.click('#clipBtn'); await page.fill('#clipText', `python3 ${process.env.E2E_DIR}/mouse.py ${T}/mouse.log`);

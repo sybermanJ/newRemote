@@ -672,10 +672,10 @@ async fn session(
                     Some(t) if t.starts_with("shell_") => { shells.handle(&v, &out_tx); }
                     // 文件浏览与传输（有无桌面都可用）
                     Some(t) if t.starts_with("file_") || t == "fs_list" => { files.handle(&v, &out_tx); }
-                    // 控制端剪贴板 → 本机剪贴板（paste=true 时随后按一次粘贴键）
+                    // 控制端剪贴板（文字/富文本/图片/文件）→ 本机剪贴板（paste=true 时随后按一次粘贴键）
                     Some("clipboard_set") if cfg.desktop => {
-                        if let Some(text) = v["text"].as_str() {
-                            let _ = clip.h.tx.send(clipboard::Cmd::Set { text: text.to_string(), paste: v["paste"].as_bool().unwrap_or(false) });
+                        if let Some(cmd) = clipboard::parse_set(&v) {
+                            let _ = clip.h.tx.send(cmd);
                         }
                     }
                     Some("start" | "webrtc_offer") if !cfg.desktop => {

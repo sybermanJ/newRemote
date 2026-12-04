@@ -276,6 +276,14 @@
   #clipPanel .row button.pri { background: var(--accent, #2563eb); border-color: transparent; color: #fff; }
   #clipPanel pre { margin: 0; max-height: 120px; overflow: auto; white-space: pre-wrap; word-break: break-all; background: #f7f8fa; border-radius: 8px; padding: 8px; font-size: 12px; }
   #clipPanel .na { color: var(--faint); }
+  #clipPanel img.cimg { max-width: 100%; max-height: 180px; object-fit: contain; border: 1px solid var(--line); border-radius: 8px; background: repeating-conic-gradient(#f1f3f6 0 25%, #fff 0 50%) 0 0 / 16px 16px; justify-self: start; }
+  #clipFiles { display: grid; gap: 4px; }
+  #clipFiles .cf { display: flex; align-items: center; gap: 8px; font-size: 12px; }
+  #clipFiles .cf .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #clipFiles .cf .sz { color: var(--faint); }
+  #clipFiles svg { width: 16px; height: 16px; flex: none; color: var(--sub); }
+  #clipFiles .cf button { border: 1px solid var(--line); background: #f7f8fa; border-radius: 6px; padding: 2px 8px; font: inherit; cursor: pointer; }
+  #clipPanel .tip { font-size: 12px; color: var(--faint); margin: 0; }
   #clipBtn.dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #f97316; margin-left: -4px; align-self: flex-start; }
   @media (max-width: 760px) { #netBtn .rt { display: none; } #netPanel { top: 52px; right: 8px; } }
   /* ---------- rdesk 桌面 App 内：导航在 App 侧边栏；工具栏 + 紧凑表格 + 右侧详情 + 底部状态栏；颜色全部取色境令牌 ---------- */
@@ -555,12 +563,17 @@
         <button class="pri" id="clipType" title="在远端光标处直接输入这段文字">输入到远端</button>
         <button id="clipPaste" title="写入远端剪贴板并按一次粘贴">粘贴到远端</button>
         <button id="clipSet" title="只写入远端剪贴板">写入远端剪贴板</button>
+        <button id="clipFileBtn" title="选择本机文件或图片，传到远端后放进远端剪贴板，在远端粘贴即可">文件 / 图片…</button>
+        <input type="file" id="clipFile" multiple hidden>
       </div>
+      <p class="tip">在画面上按 Ctrl/⌘+V 会把本机剪贴板（文字、富文本、图片、文件）直接粘贴到远端；也可以把图片粘贴到上面的输入框。</p>
     </section>
     <section>
       <h4>远端剪贴板</h4>
-      <pre id="clipRemote" class="na">远端复制的文字会显示在这里</pre>
-      <div class="row"><button id="clipCopy" disabled>复制到本机</button></div>
+      <pre id="clipRemote" class="na">远端复制的文字、图片、文件会显示在这里</pre>
+      <img id="clipImg" class="cimg" hidden alt="远端剪贴板图片" title="也可以右键图片“复制图片”">
+      <div id="clipFiles" hidden></div>
+      <div class="row"><button id="clipCopy" disabled>复制到本机</button><button id="clipSave" hidden>保存图片</button><button id="clipDlAll" hidden>全部下载</button></div>
     </section>
     <section>
       <h4>组合键</h4>
@@ -1046,7 +1059,7 @@ function connect(id, name, kind = 'desktop', domain = '', ticket = '') {
       if (liveOnMessage(m)) return;
       if (m.type === 'pw_ready') { pwIce = m.iceServers || []; return begin(); }
       if (m.type === 'error') { if (ticket) kickMsg = m.msg; else alert(m.msg); }
-      else if (m.type === 'clipboard') onRemoteClipboard(m.text);
+      else if (m.type === 'clipboard') onRemoteClipboard(m);
       else if (m.type === 'cursor') onCursor(m);
       else if (m.type === 'displays') onDisplays(m);
       // 被控端键鼠注入不可用（如 macOS 未授予“辅助功能”权限）
@@ -1139,18 +1152,58 @@ function keyMsg(type, e) {
   }
   return { type, key, code };
 }
-// 粘贴：本机 Ctrl/⌘+V 时不直接转发按键，而是等浏览器的 paste 事件拿到本机剪贴板文字，
-// 写入远端剪贴板后由被控端按一次粘贴键；拿不到文字（如粘贴的是图片）就照常转发按键
+// 粘贴：本机 Ctrl/⌘+V 时不直接转发按键，而是等浏览器的 paste 事件拿到本机剪贴板内容（文字/富文本/图片/文件），
+// 写入远端剪贴板后由被控端按一次粘贴键；什么也拿不到时照常转发按键
 let pasteArmed = null;
 const isPasteKey = e => e.code === 'KeyV' && (isMacCtl ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey;
 document.addEventListener('paste', e => {
   if (!pasteArmed || $('#session').hidden) return;
-  const text = e.clipboardData && e.clipboardData.getData('text/plain');
   const ev = pasteArmed; pasteArmed = null; clearTimeout(ev.timer);
   e.preventDefault();
-  if (text) { wsSend({ type: 'clipboard_set', text, paste: true }); hint('已粘贴本机剪贴板'); }
-  else { wsSend(keyMsg('key_down', ev.e)); wsSend(keyMsg('key_up', ev.e)); }
+  if (!sendClipData(e.clipboardData, true)) { wsSend(keyMsg('key_down', ev.e)); wsSend(keyMsg('key_up', ev.e)); }
 });
+// 把一次粘贴拿到的本机剪贴板内容发到远端剪贴板；返回是否发了东西
+// - 有文件且没有文字（或文字只是文件名，如访达里复制文件）：单张图片按图片发，其余作为文件传过去
+// - 否则发文字，带上富文本 HTML（Word/网页里复制的格式）
+function sendClipData(cd, paste) {
+  if (!cd) return false;
+  const files = [...(cd.files || [])];
+  const text = cd.getData('text/plain'), html = cd.getData('text/html');
+  if (files.length && (!text || files.some(f => text.includes(f.name)))) {
+    if (files.length === 1 && /^image\//.test(files[0].type) && !text && files[0].size <= CLIP_IMG_MAX) sendClipImage(files[0], paste);
+    else clipUpload(files, paste);
+    return true;
+  }
+  if (text || html) {
+    const m = { type: 'clipboard_set', text: text || '', paste };
+    if (html && html.length <= 2 << 20) m.html = html;
+    wsSend(m); hint(paste ? '已粘贴本机剪贴板' : '已写入远端剪贴板');
+    return true;
+  }
+  return false;
+}
+const CLIP_IMG_MAX = 8 << 20;
+function sendClipImage(file, paste) {
+  file.arrayBuffer().then(buf => {
+    wsSend({ type: 'clipboard_set', image: b64(new Uint8Array(buf)), paste });
+    hint(paste ? '已粘贴图片到远端' : '图片已写入远端剪贴板');
+  });
+}
+// 文件经剪贴板：先上传到远端临时目录（file_put clip=true），全部传完后把这些文件放进远端剪贴板
+function clipUpload(files, paste) {
+  const g = { left: files.length, paths: [], paste };
+  for (const f of files) upload(f, g);
+  $('#filePanel').hidden = false; clipPanel.hidden = true;
+  hint(`正在传送 ${files.length} 个文件，完成后${paste ? '自动粘贴' : '放进远端剪贴板'}`);
+}
+function clipUploadDone(g, path) {
+  g.left--;
+  if (path) g.paths.push(path);
+  if (g.left > 0) return;
+  if (!g.paths.length) { hint('文件传送失败'); return; }
+  wsSend({ type: 'clipboard_set', files: g.paths, paste: g.paste });
+  hint(g.paste ? `已粘贴 ${g.paths.length} 个文件到远端` : `${g.paths.length} 个文件已放进远端剪贴板`);
+}
 for (const el of [vid, cv]) {
   let lastMove = 0, wAcc = { x: 0, y: 0 };
   el.addEventListener('mousemove', e => { const t = performance.now(); if (t - lastMove < 16) return; lastMove = t; wsSend({ type: 'mouse_move', ...pos(el, e) }); });
@@ -1323,10 +1376,12 @@ stage.addEventListener('drop', e => {
   for (const f of e.dataTransfer.files) upload(f);
   $('#filePanel').hidden = false; clipPanel.hidden = true;
 });
-function upload(file) {
-  const x = { fid: rnd(), up: true, name: file.name, size: file.size, file, sent: 0, acked: 0, started: false, busy: false, state: '等待' };
+function upload(file, group) {
+  const x = { fid: rnd(), up: true, name: file.name, size: file.size, file, sent: 0, acked: 0, started: false, busy: false, state: '等待', group };
   xfers.set(x.fid, x);
-  wsSend({ type: 'file_put', fid: x.fid, name: file.name, size: file.size, dir: fsv.path });
+  const m = { type: 'file_put', fid: x.fid, name: file.name, size: file.size, dir: fsv.path };
+  if (group) m.clip = true;
+  wsSend(m);
   renderXfers();
 }
 function download(path, name) {
@@ -1369,7 +1424,8 @@ function onFileMsg(m) {
     if (x.acked >= x.size) wsSend({ type: 'file_end', fid: x.fid }); else pump(x);
   } else if (m.type === 'file_done') {
     x.state = 'done'; x.dest = m.path; x.file = null;
-    if (!$('#filePanel').hidden) fsList(fsv.path);
+    if (x.group) { clipUploadDone(x.group, m.path); x.group = null; }
+    else if (!$('#filePanel').hidden) fsList(fsv.path);
   } else if (m.type === 'file_meta') {
     x.size = m.size; x.name = m.name || x.name; x.state = '下载中';
   } else if (m.type === 'file_data') {
@@ -1383,7 +1439,10 @@ function onFileMsg(m) {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       x.parts = []; x.state = 'done';
     }
-  } else if (m.type === 'file_error') { x.state = 'error'; x.err = m.msg; x.parts = []; x.file = null; }
+  } else if (m.type === 'file_error') {
+    x.state = 'error'; x.err = m.msg; x.parts = []; x.file = null;
+    if (x.group) { clipUploadDone(x.group, null); x.group = null; }
+  }
   renderXfers();
   return true;
 }
@@ -1450,7 +1509,7 @@ for (const el of [vid, cv]) {
 addEventListener('resize', drawCursor);
 
 // ===== 剪贴板、文字输入、组合键 =====
-let remoteClip = '';
+let remoteClip = { text: '' };
 const clipPanel = $('#clipPanel');
 $('#clipBtn').onclick = () => { $('#filePanel').hidden = true; clipPanel.hidden = !clipPanel.hidden; $('#clipBtn').classList.remove('dot'); if (!clipPanel.hidden) $('#clipText').focus(); };
 $('#clipX').onclick = () => { clipPanel.hidden = true; (mode === 'jpeg' ? cv : vid).focus(); };
@@ -1460,33 +1519,93 @@ $('#clipPaste').onclick = () => { if (clipVal()) { wsSend({ type: 'clipboard_set
 $('#clipSet').onclick = () => { if (clipVal()) { wsSend({ type: 'clipboard_set', text: clipVal() }); hint('已写入远端剪贴板'); } };
 // 本机剪贴板写入：安全上下文用 Clipboard API；HTTP 访问时用隐藏输入框 + execCommand（需要用户点击）
 // App 内（WKWebView/WebView2）与 HTTP 页面里 Clipboard API 常不可用或被拒，失败时同样退回 execCommand
-function copyLocal(text) {
+function copyLocal(text, html) {
   const legacy = () => {
     const a = document.activeElement;
+    // 富文本：在 copy 事件里同时写入纯文字和 HTML
+    const onCopy = e => { if (html && e.clipboardData) { e.clipboardData.setData('text/plain', text); e.clipboardData.setData('text/html', html); e.preventDefault(); } };
+    document.addEventListener('copy', onCopy, true);
     const t = document.createElement('textarea'); t.value = text; t.setAttribute('readonly', '');
     t.style.cssText = 'position:fixed;left:-1000px;top:0;opacity:0';
     document.body.appendChild(t); t.focus(); t.select(); t.setSelectionRange(0, text.length);
     let ok = false; try { ok = document.execCommand('copy'); } catch {}
+    document.removeEventListener('copy', onCopy, true);
     t.remove(); if (a && a.focus) a.focus();
     return ok ? Promise.resolve() : Promise.reject(new Error('copy failed'));
   };
-  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).catch(legacy);
+  if (navigator.clipboard && window.isSecureContext) return (html ? copyRich(text, html) : navigator.clipboard.writeText(text)).catch(legacy);
   return legacy();
 }
 // 复制并提示结果（复制失败时如实提示，不再假装成功）
 function copyHint(text, msg) {
   copyLocal(String(text ?? '')).then(() => hint(msg), () => hint('复制失败，请手动选择文字复制'));
 }
-$('#clipCopy').onclick = () => copyLocal(remoteClip).then(() => hint('已复制到本机剪贴板'), () => hint('复制失败，请手动选择文字复制'));
-function onRemoteClipboard(text) {
-  if (typeof text !== 'string') return;
-  remoteClip = text;
-  const pre = $('#clipRemote'); pre.textContent = text; pre.classList.remove('na');
-  $('#clipCopy').disabled = false;
-  // 页面在前台且是安全上下文时直接同步到本机剪贴板，否则在按钮上提示
-  if (navigator.clipboard && window.isSecureContext && document.hasFocus()) {
-    navigator.clipboard.writeText(text).then(() => hint('远端剪贴板已同步到本机'), () => { if (clipPanel.hidden) $('#clipBtn').classList.add('dot'); });
-  } else if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint('远端剪贴板有新内容，点“剪贴板”复制'); }
+$('#clipFileBtn').onclick = () => $('#clipFile').click();
+$('#clipFile').onchange = e => {
+  const fs = [...e.target.files]; e.target.value = '';
+  if (fs.length) clipUpload(fs, false);
+};
+// 输入框里粘贴图片/文件：直接放进远端剪贴板（文字照常进输入框）
+$('#clipText').addEventListener('paste', e => {
+  const cd = e.clipboardData;
+  if (cd && cd.files && cd.files.length && !cd.getData('text/plain')) { e.preventDefault(); sendClipData(cd, false); }
+});
+$('#clipCopy').onclick = () => {
+  const r = remoteClip;
+  if (r.image) copyImage(r.blob).then(() => hint('图片已复制到本机剪贴板'), () => hint('浏览器不允许写入图片，请右键图片“复制图片”或点“保存图片”'));
+  else copyLocal(r.text || '', r.html).then(() => hint('已复制到本机剪贴板'), () => hint('复制失败，请手动选择文字复制'));
+};
+$('#clipSave').onclick = () => {
+  if (!remoteClip.blob) return;
+  const a = document.createElement('a'); a.href = remoteClip.url; a.download = '远端剪贴板.png'; a.hidden = true;
+  document.body.appendChild(a); a.click(); setTimeout(() => a.remove(), 1000);
+};
+$('#clipDlAll').onclick = () => { for (const f of remoteClip.files || []) if (!f.dir) download(f.path, f.name); $('#filePanel').hidden = false; clipPanel.hidden = true; };
+$('#clipFiles').onclick = e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const f = (remoteClip.files || [])[+b.dataset.i]; if (!f) return;
+  if (f.dir) { clipPanel.hidden = true; $('#filePanel').hidden = false; fsList(f.path); }
+  else { download(f.path, f.name); $('#filePanel').hidden = false; clipPanel.hidden = true; }
+};
+function copyImage(blob) {
+  if (!(blob && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write && window.isSecureContext)) return Promise.reject(new Error('unsupported'));
+  return navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+}
+// 远端剪贴板变化：clipboard{text, html?} / {image(PNG base64), w, h} / {files:[{path,name,size,dir}], text}
+function onRemoteClipboard(m) {
+  if (!m || (typeof m.text !== 'string' && typeof m.image !== 'string' && !Array.isArray(m.files))) return;
+  if (remoteClip.url) URL.revokeObjectURL(remoteClip.url);
+  const pre = $('#clipRemote'), img = $('#clipImg'), fl = $('#clipFiles');
+  remoteClip = { text: typeof m.text === 'string' ? m.text : '', html: typeof m.html === 'string' ? m.html : '' };
+  pre.hidden = false; img.hidden = true; fl.hidden = true;
+  $('#clipSave').hidden = true; $('#clipDlAll').hidden = true; $('#clipCopy').hidden = false; $('#clipCopy').disabled = false;
+  let auto, label;
+  if (Array.isArray(m.files)) {
+    remoteClip.files = m.files.filter(f => f && typeof f.path === 'string').slice(0, 200);
+    pre.hidden = true; fl.hidden = false; $('#clipCopy').hidden = true;
+    fl.innerHTML = remoteClip.files.map((f, i) => `<div class="cf">${icon(f.dir ? 'folder' : 'file')}<span class="nm" title="${esc(f.path)}">${esc(f.name || f.path)}</span>${f.dir ? '' : `<span class="sz">${fmtSize(+f.size || 0)}</span>`}<button data-i="${i}">${f.dir ? '打开' : '下载'}</button></div>`).join('');
+    $('#clipDlAll').hidden = remoteClip.files.filter(f => !f.dir).length < 2;
+    label = `远端复制了 ${remoteClip.files.length} 个文件，点“剪贴板”下载`;
+  } else if (typeof m.image === 'string') {
+    let bin; try { bin = b64dec(m.image); } catch { return; }
+    remoteClip.image = true; remoteClip.blob = new Blob([bin], { type: 'image/png' }); remoteClip.url = URL.createObjectURL(remoteClip.blob);
+    img.src = remoteClip.url; img.hidden = false; pre.hidden = true; $('#clipSave').hidden = false;
+    auto = () => copyImage(remoteClip.blob);
+    label = `远端复制了图片${m.w ? `（${m.w}×${m.h}）` : ''}，点“剪贴板”查看`;
+  } else {
+    pre.textContent = remoteClip.text; pre.classList.remove('na');
+    auto = () => remoteClip.html ? copyRich(remoteClip.text, remoteClip.html) : navigator.clipboard.writeText(remoteClip.text);
+    label = '远端剪贴板有新内容，点“剪贴板”复制';
+  }
+  pre.classList.toggle('na', pre.hidden);
+  // 页面在前台且是安全上下文时直接同步到本机剪贴板，否则在按钮上提示（文件需要下载，总是提示）
+  if (auto && navigator.clipboard && window.isSecureContext && document.hasFocus()) {
+    auto().then(() => hint('远端剪贴板已同步到本机'), () => { if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint(label); } });
+  } else if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint(label); }
+}
+function copyRich(text, html) {
+  if (!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write)) return navigator.clipboard.writeText(text);
+  return navigator.clipboard.write([new ClipboardItem({ 'text/plain': new Blob([text], { type: 'text/plain' }), 'text/html': new Blob([html], { type: 'text/html' }) })]);
 }
 // 浏览器会拦截的组合键，用按钮发送（Win/⌘ 键按被控端系统显示）
 const COMBOS = [
