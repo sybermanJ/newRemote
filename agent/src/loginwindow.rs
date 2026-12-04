@@ -32,6 +32,34 @@ pub fn installed() -> bool {
     cfg!(target_os = "macos") && Path::new(PLIST).exists()
 }
 
+/// 已安装的助手程序与当前运行的程序不同（App 升级后助手不会自动更新），需关闭再开启一次来替换
+pub fn stale() -> bool {
+    if !installed() {
+        return false;
+    }
+    // 状态页每秒都会问：按助手文件的修改时间缓存比较结果，文件没变就不再读
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(std::time::SystemTime, bool)>> = Mutex::new(None);
+    let Ok(cur) = std::env::current_exe() else {
+        return false;
+    };
+    let Ok(mtime) = std::fs::metadata(EXE).and_then(|m| m.modified()) else {
+        return false;
+    };
+    let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((t, v)) = *c {
+        if t == mtime {
+            return v;
+        }
+    }
+    let v = match (std::fs::read(EXE), std::fs::read(cur)) {
+        (Ok(a), Ok(b)) => a != b,
+        _ => false,
+    };
+    *c = Some((mtime, v));
+    v
+}
+
 #[cfg(unix)]
 pub fn my_uid() -> u32 {
     extern "C" {

@@ -44,4 +44,4 @@ rdesk 在 macOS 上作为当前用户的 LaunchAgent（`~/Library/LaunchAgents/c
   企业设备可用 MDM 的 PPPC 描述文件授权。后续可换 ScreenCaptureKit（Apple 称 14.4 起修复了登录窗口下的问题）。
 - enigo 在登录窗口以 root 注入键鼠（CGEventPost HID）是否被接受、`AXIsProcessTrusted` 对 root 是否为真。
 - 锁屏界面下用户会话进程的截屏内容（CGDisplayCreateImage 兜底是否能拿到锁屏画面）。
-- 助手程序不会随 App 升级自动更新：升级后在本机页面关闭再开启一次即可替换。
+- 助手程序不会随 App 升级自动更新：本机页面检测到助手与当前程序不同时显示“更新”按钮（输入管理员密码后替换）。

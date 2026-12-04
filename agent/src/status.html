@@ -267,7 +267,7 @@ function render(d) {
     + (perm ? row('屏幕录制', d.perm.screen ? yes('已允许') : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
         '在列表里打开 rdesk 的开关后，需从左侧“退出”再重新打开 rdesk 才生效') : '')
     + (perm && d.login_window ? row('登录界面远程', d.login_window.installed
-        ? `${yes('已开启')} <button class="btn lw" data-on="0" type="button">关闭</button>`
+        ? `${d.login_window.stale ? '<span class="err">已开启，但助手程序是旧版本</span> <button class="btn pri lw" data-on="1" type="button">更新</button>' : yes('已开启')} <button class="btn lw" data-on="0" type="button">关闭</button>`
         : `<span class="na">未开启</span> <button class="btn pri lw" data-on="1" type="button">开启</button>`,
         d.login_window.installed ? '屏幕处于登录窗口（开机未登录、注销、切换用户）时也能远程查看并输入密码登录' : '未开启时，屏幕处于登录窗口（开机未登录、注销、切换用户）对方只能看到黑屏。开启需要输入本机管理员密码') : '')
     + row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)
