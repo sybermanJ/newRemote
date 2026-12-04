@@ -266,6 +266,10 @@ function render(d) {
         perm ? '点按钮后在列表里打开 rdesk 的开关，授权后自动生效。若列表里已有 rdesk 但仍不可用（升级后常见），先用“−”删掉它再点按钮重新添加' : '') : '')
     + (perm ? row('屏幕录制', d.perm.screen ? yes('已允许') : `<span class="err">未允许（对方只能看到桌面背景）</span>${permBtn('screen', '打开“屏幕录制”设置')}`,
         '在列表里打开 rdesk 的开关后，需从左侧“退出”再重新打开 rdesk 才生效') : '')
+    + (perm && d.login_window ? row('登录界面远程', d.login_window.installed
+        ? `${yes('已开启')} <button class="btn lw" data-on="0" type="button">关闭</button>`
+        : `<span class="na">未开启</span> <button class="btn pri lw" data-on="1" type="button">开启</button>`,
+        d.login_window.installed ? '屏幕处于登录窗口（开机未登录、注销、切换用户）时也能远程查看并输入密码登录' : '未开启时，屏幕处于登录窗口（开机未登录、注销、切换用户）对方只能看到黑屏。开启需要输入本机管理员密码') : '')
     + row('编码器', `${i.hw_encode ? '硬编' : '软编'}（${esc(i.encoder)}）· ${esc(i.codec)} ${esc(i.profile)}`)
     + row('采集方式', esc(i.capture))
     + row('系统', `${esc(i.os_version)} · ${esc(i.arch)} · v${esc(i.version)}`);
@@ -367,6 +371,18 @@ document.addEventListener('click', async e => {
     const r = await (await fetch('/permission?kind=' + b.dataset.kind, { method: 'POST', headers: { 'X-Rdesk': '1' } })).json();
     if (!r.ok) alert(r.error || '打开失败');
   } catch { alert('打开失败：rdesk 后台可能已退出'); }
+});
+// macOS 登录界面远程：安装/卸载登录窗口助手（系统会弹出管理员密码框）
+document.addEventListener('click', async e => {
+  const b = e.target.closest('.lw');
+  if (!b) return;
+  b.disabled = true;
+  try {
+    const r = await (await fetch('/loginwindow?on=' + b.dataset.on, { method: 'POST', headers: { 'X-Rdesk': '1' } })).json();
+    if (!r.ok && r.error !== '已取消') alert('设置失败：' + (r.error || '未知错误'));
+    tick();
+  } catch { alert('设置失败：rdesk 后台可能已退出'); }
+  b.disabled = false;
 });
 // App 内 WebView 的 Clipboard API 可能不可用或被拒：失败时退回隐藏输入框 + execCommand
 function copyText(text) {

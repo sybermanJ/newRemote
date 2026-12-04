@@ -48,6 +48,7 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/status.rs    本机状态页 127.0.0.1:47800（status.html）与 `rdesk-agent status`；桌面模式另有 /config.json、POST /config、POST /quit（须带 X-Rdesk: 1）、POST /theme（色境设置）；/theme/realms.css、/theme/realm.js 与管理后台共用 server/web/theme/（app/ui/theme/ 是同内容副本，测试检查一致）
   src/desktop.rs   桌面版：不带参数双击或 `desktop` 子命令 → 后台运行 + 浏览器打开本机页面（服务器设置存 desktop.json、开机自启、退出）
   src/bin/rdesk-desktop.rs  Windows 无控制台窗口启动器（安装包快捷方式与开机启动项指向它）
+  src/loginwindow.rs  macOS 登录窗口远程：/Library/LaunchAgents 的 LoginWindow 会话助手（root，共用用户的 device.json/desktop.json）、只有屏幕前的会话连服务器、唤醒显示器（见 docs/macos-login-window.md）
   src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
 .github/workflows/build.yml   CI：Rust 瘦服务端 rdesk-server-* 与一体化客户端 rdesk-agent-* 各 5 平台，旧 Go 服务端 rdesk-server-go-*；v* 标签发 Release
 app/              桌面 App（Tauri 2，独立 Cargo 项目，主程序 rdesk）：单窗口：左侧导航 rail.html + 子 WebView“本机”(127.0.0.1:47800)/“远程管理”(服务器后台)，切换时不在前台的移出窗口外以保留状态（Tauri unstable 多 WebView），托盘；

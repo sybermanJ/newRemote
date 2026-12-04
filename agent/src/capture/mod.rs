@@ -128,6 +128,11 @@ mod native {
 
     pub struct XcapCapturer {
         monitor: xcap::Monitor,
+        /// macOS：已改用 CGDisplayCreateImage 直接取显示器画面（见 capture）
+        #[cfg(target_os = "macos")]
+        display_image: bool,
+        #[cfg(target_os = "macos")]
+        last_probe: Option<std::time::Instant>,
     }
 
     // SAFETY: Windows 上 xcap::Monitor 内含 HMONITOR（裸指针），编译器因此认为它不可 Send。
@@ -171,9 +176,40 @@ mod native {
     }
 
     impl Capturer for XcapCapturer {
+        #[cfg(not(target_os = "macos"))]
         fn capture(&mut self) -> anyhow::Result<RgbaImage> {
-            // macOS 未授予“屏幕录制”权限时，这里会失败或只拿到桌面背景
             self.monitor.capture_image().context("截屏失败")
+        }
+
+        /// macOS：xcap 用 CGWindowListCreateImage 合成窗口列表；在登录窗口（root 助手）或锁屏界面下
+        /// 它可能失败或只得到全黑画面，这时改用 CGDisplayCreateImage 直接取显示器帧缓冲。
+        /// 未授予“屏幕录制”权限时两者都只能拿到桌面背景或黑屏。
+        #[cfg(target_os = "macos")]
+        fn capture(&mut self) -> anyhow::Result<RgbaImage> {
+            if self.display_image {
+                if let Some(img) = self.monitor.id().ok().and_then(super::mac::display_image) {
+                    return Ok(img);
+                }
+            }
+            let r = self.monitor.capture_image().context("截屏失败");
+            let bad = match &r {
+                Ok(img) => super::is_black(img),
+                Err(_) => true,
+            };
+            // 全黑或失败：每 2 秒试一次 CGDisplayCreateImage，拿到非黑画面就一直用它
+            if bad && self.last_probe.map_or(true, |t| t.elapsed() >= std::time::Duration::from_secs(2)) {
+                self.last_probe = Some(std::time::Instant::now());
+                if let Some(img) = self.monitor.id().ok().and_then(super::mac::display_image) {
+                    if !super::is_black(&img) {
+                        if !self.display_image {
+                            println!("截屏改用 CGDisplayCreateImage（登录窗口/锁屏）");
+                        }
+                        self.display_image = true;
+                        return Ok(img);
+                    }
+                }
+            }
+            r
         }
     }
 
@@ -184,7 +220,96 @@ mod native {
             .or_else(|| ms.first())
             .cloned()
             .context("没有可用显示器")?;
-        Ok(Box::new(XcapCapturer { monitor }))
+        // 锁屏后显示器可能已睡眠（截屏全黑）：开始采集时唤醒
+        crate::loginwindow::wake_display();
+        Ok(Box::new(XcapCapturer {
+            monitor,
+            #[cfg(target_os = "macos")]
+            display_image: false,
+            #[cfg(target_os = "macos")]
+            last_probe: None,
+        }))
+    }
+}
+
+/// 画面是否（几乎）全黑：抽样约 4000 个像素，全部很暗即视为黑屏
+#[allow(dead_code)]
+fn is_black(img: &RgbaImage) -> bool {
+    let px = img.as_raw();
+    let n = px.len() / 4;
+    if n == 0 {
+        return true;
+    }
+    let step = (n / 4000).max(1);
+    (0..n).step_by(step).all(|i| {
+        let p = &px[i * 4..i * 4 + 3];
+        p[0] < 12 && p[1] < 12 && p[2] < 12
+    })
+}
+
+/// macOS：CGDisplayCreateImage 直接取显示器画面（登录窗口、锁屏界面也能取到）
+#[cfg(target_os = "macos")]
+mod mac {
+    use image::RgbaImage;
+    use std::ffi::c_void;
+
+    type CFTypeRef = *const c_void;
+
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGDisplayCreateImage(display: u32) -> CFTypeRef;
+        fn CGImageGetWidth(image: CFTypeRef) -> usize;
+        fn CGImageGetHeight(image: CFTypeRef) -> usize;
+        fn CGImageGetBytesPerRow(image: CFTypeRef) -> usize;
+        fn CGImageGetBitsPerPixel(image: CFTypeRef) -> usize;
+        fn CGImageGetDataProvider(image: CFTypeRef) -> CFTypeRef;
+        fn CGDataProviderCopyData(provider: CFTypeRef) -> CFTypeRef;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFDataGetBytePtr(data: CFTypeRef) -> *const u8;
+        fn CFDataGetLength(data: CFTypeRef) -> isize;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    pub fn display_image(id: u32) -> Option<RgbaImage> {
+        unsafe {
+            let img = CGDisplayCreateImage(id);
+            if img.is_null() {
+                return None;
+            }
+            let out = (|| {
+                let (w, h, bpr) = (CGImageGetWidth(img), CGImageGetHeight(img), CGImageGetBytesPerRow(img));
+                if w == 0 || h == 0 || CGImageGetBitsPerPixel(img) != 32 || bpr < w * 4 {
+                    return None;
+                }
+                let provider = CGImageGetDataProvider(img);
+                if provider.is_null() {
+                    return None;
+                }
+                let data = CGDataProviderCopyData(provider);
+                if data.is_null() {
+                    return None;
+                }
+                let len = CFDataGetLength(data).max(0) as usize;
+                let ptr = CFDataGetBytePtr(data);
+                let mut buf = Vec::with_capacity(w * h * 4);
+                if !ptr.is_null() && len >= bpr * (h - 1) + w * 4 {
+                    let bytes = std::slice::from_raw_parts(ptr, len);
+                    for y in 0..h {
+                        // 每行可能有填充字节；像素为 BGRA（与 xcap 相同），换成 RGBA
+                        for px in bytes[y * bpr..y * bpr + w * 4].chunks_exact(4) {
+                            buf.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                        }
+                    }
+                }
+                CFRelease(data);
+                RgbaImage::from_raw(w as u32, h as u32, buf)
+            })();
+            CFRelease(img);
+            out
+        }
     }
 }
 
@@ -401,5 +526,20 @@ mod tests {
         assert_eq!(d.len(), 2);
         assert_eq!((d[1].x, d[1].y, d[1].w, d[1].h), (1280, 60, 800, 600));
         assert!(d[0].primary && !d[1].primary);
+    }
+}
+
+#[cfg(test)]
+mod black_tests {
+    #[test]
+    fn black_detection() {
+        let black = image::RgbaImage::from_pixel(64, 48, image::Rgba([3, 2, 5, 255]));
+        assert!(super::is_black(&black));
+        let mut lit = black.clone();
+        // 登录窗口大多是深色背景，只要有一处亮像素被抽样到就不算黑屏
+        for x in 0..64 {
+            lit.put_pixel(x, 10, image::Rgba([200, 200, 200, 255]));
+        }
+        assert!(!super::is_black(&lit));
     }
 }

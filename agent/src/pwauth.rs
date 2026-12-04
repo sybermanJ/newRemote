@@ -192,7 +192,9 @@ impl Pw {
             }
             use std::io::Write;
             o.open(path)?
-                .write_all(&serde_json::to_vec_pretty(f).unwrap_or_default())
+                .write_all(&serde_json::to_vec_pretty(f).unwrap_or_default())?;
+            crate::loginwindow::inherit_owner(path);
+            Ok(())
         };
         if let Err(e) = write() {
             eprintln!("保存访问密码设置 {} 失败：{e}", path.display());

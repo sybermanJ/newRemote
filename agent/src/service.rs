@@ -243,6 +243,150 @@ pub fn uninstall() -> Result<()> {
     Ok(())
 }
 
+/// macOS：安装登录窗口助手（需 root：sudo 或本机页面经管理员授权调用），见 loginwindow.rs。
+/// user_args 为 install 后面的参数；没有 --token 时助手跟随该用户桌面版的服务器设置。
+pub fn install_login_window(user_args: &[String], for_user: &str) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::loginwindow as lw;
+        if !is_root() {
+            bail!("需要管理员权限：sudo rdesk-agent install --login-window");
+        }
+        // 为哪个用户安装：--for-user > SUDO_USER > 当前屏幕前的用户
+        let user = Some(for_user.to_string())
+            .filter(|u| !u.is_empty())
+            .or_else(|| std::env::var("SUDO_USER").ok().filter(|u| !u.is_empty()))
+            .or_else(|| {
+                let uid = lw::console_uid()?;
+                let o = Command::new("/usr/bin/id").args(["-un", &uid.to_string()]).output().ok()?;
+                Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
+            })
+            .filter(|u| u != "root")
+            .context("无法确定为哪个用户安装：请用 sudo 运行，或加上 --for-user 用户名")?;
+        anyhow::ensure!(
+            user.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)),
+            "用户名无效：{user}"
+        );
+        let id = |flag: &str| -> Result<u32> {
+            let o = Command::new("/usr/bin/id").args([flag, &user]).output()?;
+            String::from_utf8_lossy(&o.stdout).trim().parse().with_context(|| format!("找不到用户 {user}"))
+        };
+        let (uid, gid) = (id("-u")?, id("-g")?);
+        let home = Command::new("/usr/bin/dscl")
+            .args([".", "-read", &format!("/Users/{user}"), "NFSHomeDirectory"])
+            .output()
+            .ok()
+            .and_then(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .split_once(':')
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .filter(|h| !h.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(format!("/Users/{user}")));
+        let dir = lw::user_state_dir(&home);
+        if !dir.exists() {
+            std::fs::create_dir_all(&dir)?;
+            std::os::unix::fs::chown(&dir, Some(uid), Some(gid))?;
+        }
+        let state = dir.join("device.json");
+        let desktop = dir.join("desktop.json");
+        let has_token = user_args.iter().any(|a| a == "--token");
+        if !has_token {
+            let s: crate::desktop::Settings = std::fs::read(&desktop)
+                .ok()
+                .and_then(|b| serde_json::from_slice(&b).ok())
+                .unwrap_or_default();
+            anyhow::ensure!(
+                s.configured(),
+                "用户 {user} 的 rdesk 还没有设置服务器：先在 rdesk 里设置好服务器，或加上 --server/--token"
+            );
+        }
+        copy_self(&PathBuf::from(lw::EXE))?;
+        std::os::unix::fs::chown(lw::EXE, Some(0), Some(0))?;
+        let plist = lw::plist(lw::EXE, &lw::helper_args(user_args), &state, &desktop);
+        // 已在登录窗口：先卸下旧的
+        let _ = Command::new("launchctl").args(["unload", "-S", "LoginWindow", lw::PLIST]).output();
+        std::fs::write(lw::PLIST, plist)?;
+        std::os::unix::fs::chown(lw::PLIST, Some(0), Some(0))?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(lw::PLIST, std::fs::Permissions::from_mode(0o644))?;
+        }
+        // 正处于登录窗口（如远程 SSH 安装）时立即加载；否则下次出现登录窗口时由 launchd 自动启动
+        if lw::console_uid() == Some(0) {
+            let _ = Command::new("launchctl").args(["load", "-S", "LoginWindow", lw::PLIST]).output();
+        }
+        println!("已安装登录窗口助手：{}", lw::PLIST);
+        println!("  用户：{user}（共用设备身份 {}，在服务器上是同一台设备）", state.display());
+        println!("  日志：{}", lw::LOG);
+        println!("屏幕回到登录窗口（开机未登录、注销、切换用户）时可远程查看并输入密码登录。");
+        println!("若登录窗口仍黑屏：在「系统设置 → 隐私与安全性 → 屏幕录制 / 辅助功能」里添加 {}", lw::EXE);
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (user_args, for_user);
+        bail!("--login-window 只用于 macOS（Windows/Linux 的登录界面支持另行实现）");
+    }
+}
+
+/// macOS：卸载登录窗口助手（需 root）
+pub fn uninstall_login_window() -> Result<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::loginwindow as lw;
+        if !is_root() {
+            bail!("需要管理员权限：sudo rdesk-agent uninstall --login-window");
+        }
+        let _ = Command::new("launchctl").args(["unload", "-S", "LoginWindow", lw::PLIST]).output();
+        let _ = std::fs::remove_file(lw::PLIST);
+        let _ = std::fs::remove_file(lw::EXE);
+        println!("已卸载登录窗口助手");
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    bail!("--login-window 只用于 macOS");
+}
+
+/// 本机页面“登录界面远程”开关：弹出 macOS 管理员密码框，以 root 运行本程序安装/卸载助手
+pub fn set_login_window_with_prompt(on: bool) -> std::result::Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let user = Command::new("/usr/bin/id")
+            .arg("-un")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .map_err(|e| e.to_string())?;
+        // 单引号包起来交给 sh；AppleScript 字符串里再转义反斜杠和双引号
+        let sq = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let cmd = if on {
+            format!("{} install --login-window --for-user {}", sq(&exe.to_string_lossy()), sq(&user))
+        } else {
+            format!("{} uninstall --login-window", sq(&exe.to_string_lossy()))
+        };
+        let script = format!(
+            "do shell script \"{}\" with prompt \"rdesk 需要管理员权限来设置登录界面远程\" with administrator privileges",
+            cmd.replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let out = Command::new("/usr/bin/osascript").args(["-e", &script]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            let err = String::from_utf8_lossy(&out.stderr);
+            if err.contains("-128") {
+                return Err("已取消".into());
+            }
+            return Err(err.trim().to_string());
+        }
+        return Ok(());
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = on;
+        Err("只用于 macOS".into())
+    }
+}
+
 /// 打开管理控制台：把 ws(s):// 换成 http(s):// 用默认浏览器打开。
 pub fn open_console(server: &str) -> Result<()> {
     let url = server.replacen("wss://", "https://", 1).replacen("ws://", "http://", 1);

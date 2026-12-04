@@ -215,6 +215,8 @@ impl Local {
             "input_ok": crate::input::AVAILABLE.load(std::sync::atomic::Ordering::Relaxed)
                 || crate::perm::status().map(|(a, _)| a).unwrap_or(false),
             "perm": crate::perm::status().map(|(a, s)| json!({"accessibility": a, "screen": s})),
+            // macOS：登录窗口助手（登录界面也能远程）是否已安装
+            "login_window": cfg!(target_os = "macos").then(|| json!({"installed": crate::loginwindow::installed()})),
             "input_error": crate::input::UNAVAILABLE_REASON.lock().unwrap().clone(),
             "info": agent_info(&self.os_version),
             "viewers": self.viewers.iter().map(|(vid, user, ip, since)| json!({

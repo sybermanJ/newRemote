@@ -4,6 +4,7 @@
 //!   POST /disconnect  断开所有远程控制（须带 X-Rdesk: 1 头，防止其它网站跨站提交）
 //!   POST /permission?kind=accessibility|screen  macOS：弹出授权提示并打开系统设置对应页面（须带 X-Rdesk: 1）
 //! 桌面模式（rdesk-agent desktop）另有：
+//!   POST /loginwindow?on=1|0  macOS：开/关登录界面远程（弹出管理员密码框；须带 X-Rdesk: 1）
 //!   GET /config.json  服务器设置（不含令牌本身）
 //!   POST /config      保存设置并重连（JSON，须带 X-Rdesk: 1）
 //!   POST /join        用加入码/加入链接加入域：向服务器换取设备注册令牌，保存并重连（JSON，须带 X-Rdesk: 1）
@@ -27,6 +28,8 @@ pub enum Ctl {
     Kick,
     /// 桌面版设置已修改，按新设置重连
     Reload,
+    /// macOS：本会话不在屏幕前了（登录窗口 / 切换用户），断开让屏幕前的会话接管
+    Yield,
 }
 
 /// 读取一个 HTTP 请求（请求头 + 不超过 16 KB 的请求体）
@@ -276,6 +279,21 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                     if trusted {
                         let kind = path.split("kind=").nth(1).unwrap_or("").split('&').next().unwrap_or("");
                         let v = match crate::perm::request(kind) {
+                            Ok(()) => serde_json::json!({"ok": true}),
+                            Err(e) => serde_json::json!({"ok": false, "error": e}),
+                        };
+                        ("200 OK", "application/json", v.to_string())
+                    } else {
+                        forbidden()
+                    }
+                } else if req.starts_with("POST /loginwindow?") {
+                    // macOS：开/关“登录界面远程”（弹出管理员密码框，以 root 安装/卸载登录窗口助手）
+                    if trusted {
+                        let on = path.contains("on=1");
+                        let r = tokio::task::spawn_blocking(move || crate::service::set_login_window_with_prompt(on))
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()));
+                        let v = match r {
                             Ok(()) => serde_json::json!({"ok": true}),
                             Err(e) => serde_json::json!({"ok": false, "error": e}),
                         };

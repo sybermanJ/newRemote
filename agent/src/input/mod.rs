@@ -540,6 +540,10 @@ impl Retry {
 
 impl InputSink for Retry {
     fn handle(&mut self, ev: InputEvent) {
+        // macOS：锁屏/闲置后显示器睡眠时画面全黑，有键鼠操作就唤醒显示器（内部节流）
+        if !matches!(ev, InputEvent::SetArea(_) | InputEvent::ReleaseAll) {
+            crate::loginwindow::wake_display();
+        }
         if self.inner.is_none() {
             if let InputEvent::SetArea(a) = ev {
                 self.area = Some(a);

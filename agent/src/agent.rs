@@ -3,7 +3,7 @@
 
 use crate::stats::{self, Local, StreamStats};
 use crate::notify::{self, Access};
-use crate::{capture, cert, clipboard, cursor, lan, desktop, files, input, pwauth, service, shell, status, webrtc};
+use crate::{capture, cert, clipboard, cursor, lan, loginwindow, desktop, files, input, pwauth, service, shell, status, webrtc};
 use futures_util::{SinkExt, StreamExt};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -35,6 +35,10 @@ struct Config {
     access: Access,
     /// 局域网发现（mDNS + 设备证书互验），默认开启；--lan off 或 RDESK_LAN=off 关闭
     lan: bool,
+    /// macOS 登录窗口助手（--login-window）：只在屏幕处于登录窗口时连服务器；没给 --token 时跟随用户的桌面版设置
+    login_window: bool,
+    /// install --login-window 由本机页面经管理员授权调用时指定为哪个用户安装（sudo 时取 SUDO_USER）
+    for_user: String,
 }
 
 /// 本机机器名（默认设备 ID 与名称）
@@ -72,6 +76,8 @@ fn parse_args(raw: &[String]) -> Config {
         os_version: String::new(),
         access: std::env::var("RDESK_ACCESS").ok().and_then(|v| Access::parse(&v)).unwrap_or(Access::Auto),
         lan: !matches!(std::env::var("RDESK_LAN").as_deref(), Ok("off" | "0" | "false")),
+        login_window: false,
+        for_user: String::new(),
     };
     while let Some(a) = args.next() {
         if a == "--background" {
@@ -87,6 +93,10 @@ fn parse_args(raw: &[String]) -> Config {
             c.no_open = true;
             continue;
         }
+        if a == "--login-window" {
+            c.login_window = true;
+            continue;
+        }
         let v = args.next().unwrap_or_default();
         match a.as_str() {
             "--server" => {
@@ -95,6 +105,7 @@ fn parse_args(raw: &[String]) -> Config {
             }
             "--token" => c.token = v,
             "--join" => c.join = v,
+            "--for-user" => c.for_user = v,
             "--id" => {
                 c.id = v;
                 c.id_explicit = true;
@@ -201,7 +212,10 @@ impl DeviceState {
                 o.mode(0o600);
             }
             use std::io::Write;
-            o.open(path)?.write_all(&serde_json::to_vec_pretty(self).unwrap_or_default())
+            o.open(path)?.write_all(&serde_json::to_vec_pretty(self).unwrap_or_default())?;
+            // 登录窗口助手（root）写用户的设备身份文件：保持属主为用户
+            crate::loginwindow::inherit_owner(path);
+            Ok(())
         };
         if let Err(e) = write() {
             eprintln!("保存设备身份 {} 失败：{e}（每次启动会被当作新设备）", path.display());
@@ -780,6 +794,16 @@ async fn session(
                         ask_gen += 1;
                         if let Err(e) = sink.send(kick("被控端已断开远程控制")).await { break Err(e.into()); }
                     }
+                    // macOS：屏幕切到了登录窗口或其他用户，交给屏幕前的会话
+                    status::Ctl::Yield => {
+                        println!("本会话已不在屏幕前，断开连接");
+                        if !streams.is_empty() || local.lock().unwrap().viewers.len() > 0 {
+                            let _ = sink.send(kick("被控电脑切换了登录会话，请稍候重新连接")).await;
+                        }
+                        let _ = input_tx.send(input::InputEvent::ReleaseAll);
+                        let _ = sink.close().await;
+                        break Ok(());
+                    }
                     // 桌面版修改了服务器设置：结束本次连接，按新设置重连
                     status::Ctl::Reload => {
                         println!("设置已修改，重新连接");
@@ -898,6 +922,8 @@ pub fn usage() -> ! {
          rdesk-agent install --server ... --token ... [--name 名称]   安装为开机自启服务\n  \
          rdesk-agent install --join 加入码或加入链接 [--name 名称]   用管理员给的加入码安装（自动换成令牌）\n  \
          rdesk-agent uninstall                                     卸载服务\n  \
+         sudo rdesk-agent install --login-window [--server ... --token ...]  macOS：登录窗口（未登录/锁定切换用户）也能远程\n  \
+         sudo rdesk-agent uninstall --login-window                 macOS：卸载登录窗口助手\n  \
          rdesk-agent console [--server ...]                        打开管理控制台\n  \
          rdesk-agent desktop                                       桌面版：后台运行并在浏览器打开本机界面（不带参数双击运行同此）\n  \
          rdesk-agent status [--status-port 47800]                  查看本机实时远程状态（也可浏览器打开 http://127.0.0.1:47800/）\n  \
@@ -957,6 +983,21 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
 
     match cmd {
         "run" => {}
+        // macOS 登录窗口助手：sudo rdesk-agent install --login-window [--server ... --token ...]
+        "install" if cfg.login_window => {
+            if let Err(e) = service::install_login_window(&rest, &cfg.for_user) {
+                eprintln!("安装失败：{e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        "uninstall" if cfg.login_window => {
+            if let Err(e) = service::uninstall_login_window() {
+                eprintln!("卸载失败：{e:#}");
+                std::process::exit(1);
+            }
+            return;
+        }
         "install" => {
             if cfg.token.is_empty() {
                 eprintln!("安装需要 --server 和 --token（或 --join 加入码）");
@@ -1020,7 +1061,9 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         _ => usage(),
     }
 
-    if !desktop_mode && cfg.token.is_empty() {
+    // 登录窗口助手没给 --token 时跟随用户桌面版的设置（desktop.json，由 RDESK_DESKTOP_CONFIG 指定）
+    let follow_desktop = cfg.login_window && cfg.token.is_empty();
+    if !desktop_mode && !follow_desktop && cfg.token.is_empty() {
         eprintln!("缺少 --token（或环境变量 RDESK_AGENT_TOKEN）");
         usage();
     }
@@ -1060,6 +1103,24 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         ..Default::default()
     }));
     let (ctl_tx, mut ctl_rx) = mpsc::unbounded_channel();
+    // macOS：装了登录窗口助手后，只有屏幕前的会话（登录窗口里的助手，或已登录的用户）连服务器，
+    // 同一台设备不会有两个会话同时在线、互相顶替
+    let console_guard = cfg!(target_os = "macos") && (cfg.login_window || loginwindow::installed());
+    if console_guard {
+        println!("登录窗口切换：只在本会话位于屏幕前时连接服务器");
+        let tx = ctl_tx.clone();
+        tokio::spawn(async move {
+            let mut was = loginwindow::on_console();
+            loop {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                let now = loginwindow::on_console();
+                if was && !now && tx.send(status::Ctl::Yield).is_err() {
+                    return;
+                }
+                was = now;
+            }
+        });
+    }
     status::spawn(cfg.status_port, local.clone(), ctl_tx, desktop_mode, cfg.open);
     // 局域网发现：用上次保存的设备证书先开始，连上服务器拿到新证书后更新
     if let Some(l) = local.lock().unwrap().lan.clone() {
@@ -1083,8 +1144,25 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
     let mut backoff = 1u64;
     let host_name = cfg.name.clone();
     loop {
+        if console_guard && !loginwindow::on_console() {
+            local.lock().unwrap().last_error = if cfg.login_window {
+                "已有用户登录，由该用户的 rdesk 负责远程".into()
+            } else {
+                "屏幕已切到登录窗口或其他用户，暂由登录窗口助手负责远程".into()
+            };
+            println!("本会话不在屏幕前，暂停连接");
+            while !loginwindow::on_console() {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(2)) => {}
+                    c = ctl_rx.recv() => if c.is_none() { return },
+                }
+            }
+            local.lock().unwrap().last_error.clear();
+            println!("本会话回到屏幕前，重新连接");
+            continue;
+        }
         // 桌面版：每次连接前读一次本机页面保存的设置；还没设置时等用户在本机页面填写
-        if desktop_mode {
+        if desktop_mode || follow_desktop {
             let s = desktop::load();
             cfg.server = s.server.clone();
             cfg.token = s.token.clone();
@@ -1099,6 +1177,11 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
                 if !s.configured() {
                     l.last_error = "尚未设置服务器地址和设备注册令牌".into();
                 }
+            }
+            if !s.configured() && follow_desktop {
+                eprintln!("用户的 rdesk 还没有设置服务器（{}），30 秒后再看", desktop::settings_path().display());
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                continue;
             }
             if !s.configured() {
                 println!("等待在本机页面 http://127.0.0.1:{}/ 填写服务器设置…", cfg.status_port);
