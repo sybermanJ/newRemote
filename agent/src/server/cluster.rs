@@ -471,12 +471,15 @@ impl Cluster {
         let (mut sink, mut stream) = sock.split();
         let writer = tokio::spawn(async move {
             loop {
+                // 先收控制消息：对端 close 时画面与控制通道同时关闭，随机挑分支可能先看到画面通道关闭而退出，
+                // 丢掉排在控制通道里的最后一条消息（如 pw_fail，查看端只看到“连接被关闭”）
                 let m = tokio::select! {
+                    biased;
+                    m = ctrl.recv() => match m { Some(m) => m, None => break },
                     r = frames.changed() => {
                         if r.is_err() { break }
                         match frames.borrow_and_update().clone() { Some(b) => Message::Binary(b), None => continue }
                     }
-                    m = ctrl.recv() => match m { Some(m) => m, None => break },
                 };
                 if sink.send(m).await.is_err() {
                     break;
