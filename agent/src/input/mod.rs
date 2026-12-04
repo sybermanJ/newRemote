@@ -106,6 +106,61 @@ pub fn code_char(code: &str) -> Option<char> {
     })
 }
 
+/// macOS 的 ANSI 物理键码（kVK_ANSI_*，与键盘布局无关）；c 为 code_char 给出的美式键位字符
+#[allow(dead_code)]
+pub fn mac_vk(c: char) -> Option<u16> {
+    Some(match c {
+        'a' => 0,
+        's' => 1,
+        'd' => 2,
+        'f' => 3,
+        'h' => 4,
+        'g' => 5,
+        'z' => 6,
+        'x' => 7,
+        'c' => 8,
+        'v' => 9,
+        'b' => 11,
+        'q' => 12,
+        'w' => 13,
+        'e' => 14,
+        'r' => 15,
+        'y' => 16,
+        't' => 17,
+        '1' => 18,
+        '2' => 19,
+        '3' => 20,
+        '4' => 21,
+        '6' => 22,
+        '5' => 23,
+        '=' => 24,
+        '9' => 25,
+        '7' => 26,
+        '-' => 27,
+        '8' => 28,
+        '0' => 29,
+        ']' => 30,
+        'o' => 31,
+        'u' => 32,
+        '[' => 33,
+        'i' => 34,
+        'p' => 35,
+        'l' => 37,
+        'j' => 38,
+        '\'' => 39,
+        'k' => 40,
+        ';' => 41,
+        '\\' => 42,
+        ',' => 43,
+        '/' => 44,
+        'n' => 45,
+        'm' => 46,
+        '.' => 47,
+        '`' => 50,
+        _ => return None,
+    })
+}
+
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 mod native {
     use super::*;
@@ -254,6 +309,12 @@ mod native {
     /// 物理键位 → enigo 按键；不认识的键位返回 None，再按 key 值兜底。
     fn code_key(code: &str) -> Option<Key> {
         if let Some(c) = code_char(code) {
+            // macOS：字母/数字/符号键直接发物理键码。enigo 的 Key::Unicode 要经当前键盘布局（TIS）反查键码，
+            // 登录窗口里的 root 助手查不到布局，所有字符都会变成键码 0（“a”），密码输不对
+            #[cfg(target_os = "macos")]
+            if let Some(vk) = super::mac_vk(c) {
+                return Some(Key::Other(vk as u32));
+            }
             return Some(char_key(c));
         }
         Some(match code {
@@ -373,6 +434,11 @@ mod native {
             "Alt" => Key::Alt,
             "Meta" => Key::Meta,
             " " => Key::Space,
+            // macOS：小写字母、数字、符号同样直接发物理键码（原因见 code_key）
+            #[cfg(target_os = "macos")]
+            s if s.chars().count() == 1 && super::mac_vk(s.chars().next()?).is_some() => {
+                Key::Other(super::mac_vk(s.chars().next()?)? as u32)
+            }
             s if s.chars().count() == 1 => Key::Unicode(s.chars().next()?),
             s => code_key(s)?, // F1 等 key 与 code 同名
         })
@@ -567,6 +633,26 @@ impl InputSink for Retry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_virtual_keycodes() {
+        // kVK_ANSI_A=0、kVK_ANSI_Q=12、kVK_ANSI_1=18、kVK_ANSI_0=29、kVK_ANSI_Grave=50
+        assert_eq!(mac_vk('a'), Some(0));
+        assert_eq!(mac_vk('q'), Some(12));
+        assert_eq!(mac_vk('1'), Some(18));
+        assert_eq!(mac_vk('0'), Some(29));
+        assert_eq!(mac_vk('`'), Some(50));
+        assert_eq!(mac_vk('\\'), Some(42));
+        assert_eq!(mac_vk('A'), None);
+        // 每个美式键位字符都有键码，且互不重复
+        let all = "abcdefghijklmnopqrstuvwxyz0123456789-=[]\\;',./`";
+        let mut seen = std::collections::HashSet::new();
+        for c in all.chars() {
+            let vk = mac_vk(c).unwrap_or_else(|| panic!("{c} 没有键码"));
+            assert!(seen.insert(vk), "{c} 键码重复");
+            assert_eq!(code_char(&format!("Key{}", c.to_ascii_uppercase())).is_some(), c.is_ascii_lowercase());
+        }
+    }
 
     #[test]
     fn physical_codes() {
