@@ -6,6 +6,7 @@
 //! 关闭窗口只是隐藏，托盘/菜单栏图标可再次打开；“退出”同时结束后台 rdesk-agent。
 //! 页面里都是网页（本机 Agent、服务器、App 自带的导航栏），不开放任何 Tauri 接口：
 //! 导航栏点击会导航到 https://rdesk.app/<动作>，由 App 拦截处理。
+//! 远程管理页同样只能通过 https://rdesk.app/clip#<文字> 把被控端复制的文字写入本机剪贴板（只写不读）。
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::io::{Read, Write};
@@ -211,7 +212,68 @@ fn user_agent() -> String {
     let base = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0";
     #[cfg(not(any(target_os = "macos", windows)))]
     let base = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
-    format!("{base} {UA_MARK}")
+    // rdesk-clip/1：管理后台据此知道可以经 https://rdesk.app/clip 写本机剪贴板（旧版 App 没有，页面就不走这条路）
+    format!("{base} rdesk-clip/1 {UA_MARK}")
+}
+
+/// 远程管理页写本机剪贴板的上限：编码后的地址片段长度（与管理后台页面的 APP_CLIP_MAX 一致；
+/// 更长的仍由页面上的“复制到本机”按钮处理）
+const CLIP_MAX: usize = 3 << 20;
+
+/// 本机剪贴板写入线程：Linux（X11）上剪贴板内容由持有 Clipboard 的进程提供，所以常驻一个线程持有它。
+fn clip_tx() -> &'static std::sync::mpsc::Sender<String> {
+    static TX: std::sync::OnceLock<std::sync::mpsc::Sender<String>> = std::sync::OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            let mut cb: Option<arboard::Clipboard> = None;
+            for text in rx {
+                if cb.is_none() {
+                    cb = arboard::Clipboard::new().map_err(|e| eprintln!("剪贴板不可用：{e}")).ok();
+                }
+                if let Some(c) = cb.as_mut() {
+                    if let Err(e) = c.set_text(text) {
+                        eprintln!("写入本机剪贴板失败：{e}");
+                        cb = None;
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
+/// 解码 URL 里的 %XX（页面用 encodeURIComponent 编码的 UTF-8 文字）；格式不对返回 None
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// 远程管理页的导航：https://rdesk.app/… 一律拦截（不会真的访问），其中 /clip#<文字> 写入本机剪贴板
+fn console_navigation(url: &Url) -> bool {
+    if url.host_str() != Some(ACTION_HOST) {
+        return true;
+    }
+    if url.path() == "/clip" {
+        if let Some(text) = url.fragment().filter(|f| f.len() <= CLIP_MAX).and_then(percent_decode) {
+            if !text.is_empty() {
+                let _ = clip_tx().send(text);
+            }
+        }
+    }
+    false
 }
 
 fn downloads_dir() -> Option<std::path::PathBuf> {
@@ -318,6 +380,7 @@ fn add_console(app: &AppHandle, url: Url) -> tauri::Result<()> {
     let b = WebviewBuilder::new("console", WebviewUrl::External(url))
         .user_agent(&user_agent())
         .on_page_load(on_console_load)
+        .on_navigation(console_navigation)
         .on_download(|_, ev| {
             if let DownloadEvent::Requested { destination, .. } = ev {
                 if let (Some(dir), Some(name)) = (downloads_dir(), destination.file_name().map(|n| n.to_owned())) {
@@ -349,6 +412,27 @@ fn rail_action(app: &AppHandle, url: &Url) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_clip() {
+        assert_eq!(percent_decode("a%20b%E4%BD%A0%E5%A5%BD%0A").as_deref(), Some("a b你好\n"));
+        assert_eq!(percent_decode("%E4%BD"), None); // 不完整的 UTF-8
+        assert_eq!(percent_decode("%G1"), None);
+        assert_eq!(percent_decode("%4"), None);
+    }
+
+    #[test]
+    fn console_nav() {
+        assert!(console_navigation(&Url::parse("http://r.xtox.net:8080/#devices").unwrap()));
+        // App 的动作地址永远不放行（不会真的访问 rdesk.app）
+        assert!(!console_navigation(&Url::parse("https://rdesk.app/whatever").unwrap()));
+        assert!(!console_navigation(&Url::parse("https://rdesk.app/clip").unwrap()));
     }
 }
 

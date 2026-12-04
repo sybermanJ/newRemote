@@ -105,6 +105,38 @@ async function paste(page, build) {
     check('面板选文件到远端剪贴板', ok, s);
   } catch (e) { check('面板选文件到远端剪贴板', false, String(e).split('\n')[0]); }
 
+  // 8) 桌面 App（UA 带 rdesk-clip/1）里的 http 页面：用不了 Clipboard API，远端文字经 https://rdesk.app/clip#… 交给 App 写；
+  //    关掉“自动同步”开关后不再写。把 isSecureContext 改成 false 模拟 http 不安全上下文
+  {
+    const appBase = base;
+    const actx = await browser.newContext({ userAgent: 'Mozilla/5.0 AppleWebKit/605.1.15 Safari/605.1.15 rdesk-clip/1 ' });
+    await actx.addInitScript(() => Object.defineProperty(window, 'isSecureContext', { get: () => false }));
+    const ap = await actx.newPage();
+    const navs = [];
+    await ap.route('https://rdesk.app/**', r => { navs.push(r.request().url()); r.fulfill({ status: 204 }); });   // 204：不离开页面，与 App 拦截导航效果相同
+    try {
+      await ap.goto(appBase + '/login.html');
+      await ap.fill('#u', 'admin'); await ap.fill('#p', 'pw'); await ap.click('#b');
+      await ap.waitForURL(appBase + '/');
+      await ap.goto(appBase + '/?jpeg');
+      await ap.click('button[data-k="desktop"]');
+      await ap.waitForFunction(() => jpegFrames >= 2 && !window.isSecureContext, null, { timeout: 20000 });
+      await sleep(1500);
+      remoteSet('set-html', 'App 同步 ok', '<b>App</b>');
+      await ap.waitForFunction(() => remoteClip.text === 'App 同步 ok', null, { timeout: 8000 });
+      await sleep(500);
+      // 请求地址里没有 # 片段（文字在片段里，App 侧由单元测试覆盖解码）
+      const ok1 = navs.length === 1 && navs[0] === 'https://rdesk.app/clip';
+      await ap.evaluate(() => { const c = document.getElementById('clipAuto'); c.checked = false; c.onchange(); });
+      navs.length = 0;
+      remoteSet('set-html', '开关关闭', '<i>x</i>');
+      await ap.waitForFunction(() => remoteClip.text === '开关关闭', null, { timeout: 8000 });
+      await sleep(500);
+      check('桌面 App 经 rdesk.app/clip 写本机剪贴板、开关可关', ok1 && navs.length === 0, JSON.stringify(navs));
+    } catch (e) { check('桌面 App 经 rdesk.app/clip 写本机剪贴板、开关可关', false, String(e).split('\n')[0]); }
+    await actx.close();
+  }
+
   holders.forEach(p => p.kill());
   await browser.close();
   console.log(results.join('\n'));

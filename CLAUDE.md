@@ -83,7 +83,8 @@ docs/rust-server/  服务端 Rust 化的计划、决策、进度
 - 剪贴板（clipboard.rs，文字/富文本/图片/文件）：查看端 → Agent `clipboard_set{text,html?,paste}` / `{image(base64 PNG),paste}` / `{files:[被控端路径],paste}`（paste=true 写入后按一次粘贴键）；
   本机粘贴的文件先 `file_put{clip:true}` 传到被控端临时目录 rdesk-clip/<fid>/（一天后清理），传完再 `clipboard_set{files}`；
   Agent → 查看端 `clipboard{text,html?}` / `{image,w,h}`（PNG ≤8MB）/ `{files:[{path,name,size,dir}],text}`（文件由网页按路径 file_get 下载）；有画面会话时每秒检查，变化才发，开始查看前的内容不发；
-  优先级 文件 > 文字 > 图片。e2e：`scripts/e2e/clip.sh`
+  优先级 文件 > 文字 > 图片。面板“自动同步到本机剪贴板”开关（默认开，localStorage rdesk.clipAuto）；桌面 App 的远程管理页是 http、用不了 Clipboard API，
+  App 的 UA 带 `rdesk-clip/1`，网页导航到 `https://rdesk.app/clip#<encodeURIComponent 文字>`（≤3MB），App 拦截后写本机剪贴板（只写纯文字）。e2e：`scripts/e2e/clip.sh`
 - 被控策略 `--access auto|ask|deny`（默认 auto，2026-12-02 Micky 确认，仅通知不确认）：ask/deny 下控制类消息先被拦截，Agent 发 `access_pending` / `access_granted`；
   Agent → 服务端 `kick_viewers{msg}`（本机状态页“断开所有控制”、拒绝、禁止）→ 服务端向查看端发 `kicked{msg}` 后 1.5 秒断开
 - 设备 ID + 访问密码（见 docs/id-password.md）：`/ws/pview?id=&name=` 无需登录，Agent 带 `pw=1` 才支持；SPAKE2 在两端客户端之间校验，服务器只转发 `pw_*`；

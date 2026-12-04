@@ -17,6 +17,8 @@ tauri-build = { version = "2.8", features = [] }
 # unstable：一个窗口里放多个子 WebView（左侧导航 + 本机 + 远程管理）
 tauri = { version = "2.13", features = ["tray-icon", "image-png", "unstable"] }
 tauri-plugin-single-instance = "2"
+# 远程会话里把被控端复制的文字同步到本机剪贴板（网页在 http 下用不了 Clipboard API）
+arboard = { version = "3", default-features = false }
 
 [profile.release]
 opt-level = "s"

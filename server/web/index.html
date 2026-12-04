@@ -283,6 +283,7 @@
   #clipFiles .cf .sz { color: var(--faint); }
   #clipFiles svg { width: 16px; height: 16px; flex: none; color: var(--sub); }
   #clipFiles .cf button { border: 1px solid var(--line); background: #f7f8fa; border-radius: 6px; padding: 2px 8px; font: inherit; cursor: pointer; }
+  #clipPanel label.auto { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--sub); cursor: pointer; }
   #clipPanel .tip { font-size: 12px; color: var(--faint); margin: 0; }
   #clipBtn.dot::after { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #f97316; margin-left: -4px; align-self: flex-start; }
   @media (max-width: 760px) { #netBtn .rt { display: none; } #netPanel { top: 52px; right: 8px; } }
@@ -574,6 +575,7 @@
       <img id="clipImg" class="cimg" hidden alt="远端剪贴板图片" title="也可以右键图片“复制图片”">
       <div id="clipFiles" hidden></div>
       <div class="row"><button id="clipCopy" disabled>复制到本机</button><button id="clipSave" hidden>保存图片</button><button id="clipDlAll" hidden>全部下载</button></div>
+      <label class="auto"><input type="checkbox" id="clipAuto"> 远端复制后自动同步到本机剪贴板</label>
     </section>
     <section>
       <h4>组合键</h4>
@@ -1571,6 +1573,21 @@ function copyImage(blob) {
   if (!(blob && window.ClipboardItem && navigator.clipboard && navigator.clipboard.write && window.isSecureContext)) return Promise.reject(new Error('unsupported'));
   return navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
 }
+// 远端复制后自动同步到本机剪贴板（默认开，可在剪贴板面板里关掉，记在本机浏览器）
+const clipAuto = $('#clipAuto');
+clipAuto.checked = localStorage.getItem('rdesk.clipAuto') !== '0';
+clipAuto.onchange = () => localStorage.setItem('rdesk.clipAuto', clipAuto.checked ? '1' : '0');
+// 新版桌面 App（UA 带 rdesk-clip/1）：经 https://rdesk.app/clip#文字 由 App 写本机剪贴板（App 拦截，不会真的访问），
+// 不受 http 页面不能用 Clipboard API 的限制；只支持纯文字。旧版 App 没有这个标记，不走这条路。
+const appClip = / rdesk-clip\/1 /.test(navigator.userAgent);
+const APP_CLIP_MAX = 3 << 20; // 编码后的长度上限，与 App 一致
+function clipViaApp(text) {
+  if (!appClip || !text) return false;
+  let enc = ''; try { enc = encodeURIComponent(text); } catch {}
+  if (!enc || enc.length > APP_CLIP_MAX) return false;
+  location.assign('https://rdesk.app/clip#' + enc);
+  return true;
+}
 // 远端剪贴板变化：clipboard{text, html?} / {image(PNG base64), w, h} / {files:[{path,name,size,dir}], text}
 function onRemoteClipboard(m) {
   if (!m || (typeof m.text !== 'string' && typeof m.image !== 'string' && !Array.isArray(m.files))) return;
@@ -1598,10 +1615,15 @@ function onRemoteClipboard(m) {
     label = '远端剪贴板有新内容，点“剪贴板”复制';
   }
   pre.classList.toggle('na', pre.hidden);
-  // 页面在前台且是安全上下文时直接同步到本机剪贴板，否则在按钮上提示（文件需要下载，总是提示）
-  if (auto && navigator.clipboard && window.isSecureContext && document.hasFocus()) {
-    auto().then(() => hint('远端剪贴板已同步到本机'), () => { if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint(label); } });
-  } else if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint(label); }
+  // 自动同步：页面在前台且是安全上下文时用 Clipboard API（保留富文本、图片）；
+  // 不行时桌面 App 里的纯文字经 App 写入；都不行就在按钮上提示（文件需要下载，总是提示）
+  const viaApp = () => !remoteClip.image && !remoteClip.files && clipViaApp(remoteClip.text);
+  const notify = () => { if (clipPanel.hidden) { $('#clipBtn').classList.add('dot'); hint(label); } };
+  if (!clipAuto.checked || !auto) notify();
+  else if (navigator.clipboard && window.isSecureContext && document.hasFocus()) {
+    auto().then(() => hint('远端剪贴板已同步到本机'), () => { if (viaApp()) hint('远端剪贴板已同步到本机'); else notify(); });
+  } else if (viaApp()) hint('远端剪贴板已同步到本机');
+  else notify();
 }
 function copyRich(text, html) {
   if (!(window.ClipboardItem && navigator.clipboard && navigator.clipboard.write)) return navigator.clipboard.writeText(text);
