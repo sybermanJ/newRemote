@@ -77,7 +77,7 @@ macOS 首次运行需在「系统设置 → 隐私与安全性」授予 **屏幕
 ## 构建
 
 - 推送到 GitHub 后，Actions 自动编译：服务端 5 个平台、客户端 Windows x64 / Linux x64·arm64 / macOS arm64·x64
-- 打 `v*` 标签（如 `git tag v0.2.0 && git push --tags`）自动发布 Release
+- 改版本号（`agent/Cargo.toml` 与 `app/src-tauri/Cargo.toml`）并合并到 main：全部平台编译通过后自动打 `v*` 标签并发布 Release（见 [docs/release.md](docs/release.md)，含自托管 Mac 编译机设置）
 - 本地：`cd server && go build`；`cd agent && cargo build --release`
 
 ## 目录

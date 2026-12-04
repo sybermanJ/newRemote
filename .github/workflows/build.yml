@@ -1,7 +1,11 @@
 name: build
 
 # 推送到任意分支：编译全部平台并上传构建产物
-# 推送 v* 标签（如 v0.2.0）：额外创建 GitHub Release 并附上所有文件
+# 自动发布：推送（合并）到 main 时，若 agent/Cargo.toml 的版本 X.Y.Z 还没有 vX.Y.Z 标签，
+#   全部平台编译通过后就在这次提交上建标签并发 Release（只需改版本号再合并，不用手动打标签）
+# 推送 v* 标签（如 v0.2.0）：同样创建 GitHub Release 并附上所有文件
+# Mac 编译机：仓库变量 MACOS_RUNNER 设为 JSON 标签数组（如 ["self-hosted","macOS","ARM64"]）时，
+#   darwin 任务改在自托管 Mac 上跑（GitHub 托管的 macos-15 常排不上队）；PR 构建仍用托管机，不在自己的 Mac 上跑外部代码
 # 桌面 App 安装包（rdesk-desktop-*，Tauri）：macOS .dmg、Windows 安装程序、Linux .deb/.AppImage，版本号取 agent/Cargo.toml
 on:
   push:
@@ -19,7 +23,45 @@ on:
 permissions:
   contents: write
 
+# 同一分支/标签的新推送取消还在跑的旧构建（main 除外：每次合并都可能要发版，排队跑完）
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  # 决定本次是否发布、发布哪个标签（空 = 只构建）
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          ver=$(grep -m1 '^version' agent/Cargo.toml | cut -d'"' -f2)
+          appver=$(grep -m1 '^version' app/src-tauri/Cargo.toml | cut -d'"' -f2)
+          tag=""
+          if [ "$EVENT" = workflow_dispatch ] && [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [ "$EVENT" = push ] && [[ "$REF" == refs/tags/v* ]]; then
+            tag="$REF_NAME"
+          elif [ "$EVENT" = push ] && [ "$REF" = refs/heads/main ]; then
+            if git ls-remote --exit-code --tags origin "refs/tags/v$ver" >/dev/null; then
+              echo "v$ver 已发布过，只构建（要发新版请改 agent/Cargo.toml 与 app/src-tauri/Cargo.toml 的版本号）"
+            elif [ "$ver" != "$appver" ]; then
+              echo "::error::app/src-tauri/Cargo.toml 版本 $appver 与 agent 版本 $ver 不一致，不自动发布"; exit 1
+            else
+              tag="v$ver"; echo "新版本 $tag：全部编译通过后自动发布"
+            fi
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          [ -z "$tag" ] || echo "### 将发布 $tag" >> "$GITHUB_STEP_SUMMARY"
+
   # 旧 Go 服务端：功能对齐期间保留作对照，产物名带 -go，阶段 6 删除
   server-go:
     name: server-go ${{ matrix.goos }}-${{ matrix.goarch }}
@@ -59,7 +101,7 @@ jobs:
   # Rust 服务端（瘦构建：只含 server feature，不含采集/编码/键鼠依赖），部署到服务器用这个
   server:
     name: server ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ startsWith(matrix.name, 'darwin') && vars.MACOS_RUNNER != '' && github.event_name != 'pull_request' && fromJSON(vars.MACOS_RUNNER) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -102,7 +144,7 @@ jobs:
   # 一体化客户端：Agent + 内置服务端（rdesk-agent server ...）
   agent:
     name: agent ${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ startsWith(matrix.name, 'darwin') && vars.MACOS_RUNNER != '' && github.event_name != 'pull_request' && fromJSON(vars.MACOS_RUNNER) || matrix.os }}
     strategy:
       fail-fast: false
       matrix:
@@ -183,11 +225,11 @@ jobs:
           path: desktop/*
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && startsWith(inputs.tag, 'v'))
-    needs: [server-go, server, agent]
+    if: startsWith(needs.plan.outputs.tag, 'v')
+    needs: [plan, server-go, server, agent]
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - name: check version
