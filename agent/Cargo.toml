@@ -33,11 +33,13 @@ ed25519-dalek = { version = "2", default-features = false, features = ["std", "z
 # 设备 ID + 密码连接：SPAKE2 口令认证密钥交换（服务器只转发，拿不到密码，也无法离线穷举）
 spake2 = { version = "0.4", optional = true }
 mdns-sd = { version = "0.22", default-features = false, optional = true }
+# 桌面版“远程管理”内置网页转发到 https 服务器时校验证书（与 tokio-tungstenite 用的同一份根证书）
+webpki-roots = { version = "0.26", optional = true }
 
 [features]
 default = ["agent", "server"]
 # 被控端 Agent：屏幕采集、H.264/JPEG 编码、WebRTC、键鼠、远程 Shell、开机自启
-agent = ["dep:image", "dep:anyhow", "dep:str0m", "dep:openh264", "dep:if-addrs", "dep:portable-pty", "dep:xcap", "dep:enigo", "dep:arboard", "dep:windows", "dep:x11rb", "dep:getrandom", "dep:sha2", "dep:mdns-sd", "dep:spake2", "dep:hmac"]
+agent = ["dep:image", "dep:anyhow", "dep:str0m", "dep:openh264", "dep:if-addrs", "dep:portable-pty", "dep:xcap", "dep:enigo", "dep:arboard", "dep:windows", "dep:x11rb", "dep:getrandom", "dep:sha2", "dep:mdns-sd", "dep:spake2", "dep:hmac", "dep:webpki-roots", "dep:rustls", "dep:tokio-rustls"]
 # 内置服务端：rdesk-agent server ...（设备中心、管理后台、信令、STUN/TURN、登录）
 server = ["dep:axum", "dep:hmac", "dep:sha2", "dep:sha1", "dep:md-5", "dep:subtle", "dep:getrandom", "dep:include_dir", "dep:rustls", "dep:tokio-rustls", "dep:pbkdf2"]
 

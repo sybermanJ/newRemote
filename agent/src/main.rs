@@ -49,6 +49,8 @@ mod stats;
 mod status;
 #[cfg(feature = "agent")]
 mod webrtc;
+#[cfg(all(feature = "agent", feature = "server"))]
+mod webproxy;
 
 #[tokio::main]
 async fn main() {

@@ -38,6 +38,8 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/cert.rs      设备证书（Ed25519 签发/校验/挑战签名，客户端与服务端共用，见 docs/device-certs.md）
   src/pwauth.rs    设备 ID + 访问密码：临时/永久密码、SPAKE2 认证（被控端 Responder、控制端 dial）、锁定（见 docs/id-password.md）
   src/lan.rs       局域网/虚拟内网发现：mDNS `_rdesk._tcp`（ZeroTier 也走它）+ `tailscale status --json` 探测 tailnet 节点，TCP 47801 证书互验握手，结果显示在本机状态页（见 docs/lan-discovery.md；--lan off 关闭）
+  src/webproxy.rs  App“远程管理”页的本机入口 127.0.0.1:47802（状态页端口+2，桌面模式）：管理后台网页用客户端内置的（与客户端同版本），其余请求转发到当前服务器；
+                   服务器的 Set-Cookie 改名为 名字__<服务器标记> 并去掉 Secure，转发时只带当前服务器的 Cookie；网页里 window.rdeskServer 为服务器地址；/status.json 带 console_port
   src/direct.rs    直连控制台：本机页面 /remote/ 复用管理后台网页，/api/* 与 /ws/view 由本机模拟，经 lan.rs 证书互验后的 WebSocket 直接控制附近设备
   src/webrtc.rs    str0m 会话、多网卡 host 候选、STUN srflx、OpenH264 编码线程
   src/capture/     采集：Win/Mac=xcap，Linux=x11rb；无桌面→仅 Shell；RDESK_TEST_PATTERN=1 测试图案
@@ -54,7 +56,7 @@ agent/             Rust：一体化二进制 rdesk-agent（feature agent = 被�
   src/loginwindow.rs  macOS 登录窗口远程：/Library/LaunchAgents 的 LoginWindow 会话助手（root，共用用户的 device.json/desktop.json）、只有屏幕前的会话连服务器、唤醒显示器（见 docs/macos-login-window.md）
   src/service.rs   开机自启：Linux systemd（root=系统服务/普通用户=用户服务）、macOS LaunchAgent、Windows 登录计划任务
 .github/workflows/build.yml   CI：Rust 瘦服务端 rdesk-server-* 与一体化客户端 rdesk-agent-* 各 5 平台，旧 Go 服务端 rdesk-server-go-*；main 上版本号无对应 v* 标签时自动打标签发 Release（发版只需改版本号，见 docs/release.md）；仓库变量 MACOS_RUNNER 可让 Mac 任务跑在自托管 Mac 上
-app/              桌面 App（Tauri 2，独立 Cargo 项目，主程序 rdesk）：单窗口：左侧导航 rail.html + 子 WebView“本机”(127.0.0.1:47800)/“远程管理”(服务器后台)，切换时不在前台的移出窗口外以保留状态（Tauri unstable 多 WebView），托盘；
+app/              桌面 App（Tauri 2，独立 Cargo 项目，主程序 rdesk）：单窗口：左侧导航 rail.html + 子 WebView“本机”(127.0.0.1:47800)/“远程管理”(127.0.0.1:47802 内置网页，旧版 Agent 时直接开服务器后台)，切换时不在前台的移出窗口外以保留状态（Tauri unstable 多 WebView），托盘；
                   rdesk-agent 作为 sidecar（binaries/rdesk-agent-<target>，CI 复制）。打包：cd app && npx @tauri-apps/cli@2.13.0 build --bundles deb|dmg|nsis
 packaging/icons/  图标源文件（app/src-tauri/icons 由 tauri icon 生成）
 scripts/e2e/       Playwright 端到端对照测试：run.sh rust|go（RELAY=1 中继、TLS=1 HTTPS、SERVER_BIN 指定瘦服务端）

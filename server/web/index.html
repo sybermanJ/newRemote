@@ -594,6 +594,10 @@
 
 <script>
 if (location.username) location.replace(location.origin + location.pathname);
+// 服务器地址：桌面 App 的远程管理页由客户端本机提供（127.0.0.1，接口转发到服务器），本机注入 window.rdeskServer；
+// 浏览器直接打开服务器时就是本页地址
+const SRV_ORIGIN = window.rdeskServer || location.origin;
+const SRV_HOST = SRV_ORIGIN.replace(/^\w+:\/\//, '');
 const $ = s => document.querySelector(s);
 const cv = $('#cv'), ctx = cv.getContext('2d'), vid = $('#vid');
 // frames：本秒 JPEG 帧数（状态面板每秒清零）；jpegFrames：本次连接累计收到的 JPEG 帧数
@@ -631,7 +635,7 @@ if (isApp) {
 }
 function renderSb(on) {
   const sb = $('#appSb'); if (!sb) return;
-  sb.innerHTML = `<span class="stx"><i></i>已连接</span><span>服务器 ${esc(location.host)}</span><span>共 ${devices.length} 台 · ${on} 在线</span><span class="grow"></span>`
+  sb.innerHTML = `<span class="stx"><i></i>已连接</span><span>服务器 ${esc(SRV_HOST)}</span><span>共 ${devices.length} 台 · ${on} 在线</span><span class="grow"></span>`
     + `<span>${esc(me.user || '')}${me.role ? ' · ' + esc(ROLE[me.role] || me.role) : ''}</span>${srv.version ? `<span>服务器 v${esc(srv.version)}</span>` : ''}`;
 }
 const osName = d => esc(OS[d.os] || d.os || '未知') + (d.arch ? ' · ' + esc(d.arch) : '');
@@ -1693,7 +1697,7 @@ function quality(rtt) { return !nOk(rtt) ? 0 : rtt < 60 ? 4 : rtt < 120 ? 3 : rt
 function setBars(el, rtt) { el.className = 'sig q' + quality(rtt); }
 function fmtKbps(k) { return !nOk(k) ? null : k >= 1000 ? (k / 1000).toFixed(1) + ' Mbps' : Math.round(k) + ' kbps'; }
 const OSN = { macos: 'macOS', windows: 'Windows', linux: 'Linux' };
-const secure = () => location.protocol === 'https:';
+const secure = () => SRV_ORIGIN.startsWith('https:');
 
 async function liveSample() {
   const c = { mode };
@@ -1875,7 +1879,7 @@ async function loadMe() {
   pollRequests();
 }
 const fmt = t => new Date(t).toLocaleString();
-const agentServer = () => (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host;
+const agentServer = () => SRV_ORIGIN.replace(/^http/, 'ws');
 let lastInvite = null, lastJoin = null;
 
 async function openPanel() {
@@ -1910,8 +1914,8 @@ function renderDomain(box, d) {
   if (d.join_requests) { reqCount = d.join_requests.length; $('#reqBadge').textContent = reqCount; $('#reqBadge').hidden = !reqCount; }
   const isAdmin = d.role === 'owner' || d.role === 'admin', isOwner = d.role === 'owner';
   const tok = d.enroll_token || '';
-  const jcLink = lastJoin ? `${location.origin}/join/${lastJoin.code}` : '';
-  const joinLink = lastInvite ? `${location.origin}/login.html?join&domain=${encodeURIComponent(d.id)}&invite=${encodeURIComponent(lastInvite.code)}` : '';
+  const jcLink = lastJoin ? `${SRV_ORIGIN}/join/${lastJoin.code}` : '';
+  const joinLink = lastInvite ? `${SRV_ORIGIN}/login.html?join&domain=${encodeURIComponent(d.id)}&invite=${encodeURIComponent(lastInvite.code)}` : '';
   box.innerHTML = `<div class="page-head"><div><h1>${esc(d.name)}</h1><p>域标识 <b>${esc(d.id)}</b> · 我的角色：${ROLE[d.role]}</p></div></div>
   ${isAdmin && (d.join_requests || []).length ? `<div class="card sec"><h2>待批准设备（${d.join_requests.length}）</h2>
     <div class="muted">这些电脑在客户端里申请加入本域。批准后自动接入并出现在设备列表中；不认识的请拒绝。</div>

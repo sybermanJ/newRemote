@@ -1,7 +1,9 @@
 //! rdesk 桌面 App（Tauri）：一个窗口，左侧导航切换两个页面
 //! - 本机：随包安装的 rdesk-agent（`desktop --no-open`，后台运行，本机可被远程）提供的本机页面
 //!   http://127.0.0.1:47800/（设备 ID、服务器设置、谁在控制本机、断开、开机自启）；
-//! - 远程管理：服务器的管理后台（设备列表、远程桌面、远程终端、文件传输），作为管理端控制其它终端。
+//! - 远程管理：管理后台（设备列表、远程桌面、远程终端、文件传输），作为管理端控制其它终端。
+//!   网页用随包 rdesk-agent 内置的那份（http://127.0.0.1:47802/，与 App 同版本，不从服务器加载网页和脚本），
+//!   接口与查看会话由本机转发到设置里的服务器（见 agent/src/webproxy.rs）；旧版 rdesk-agent 没有时直接打开服务器。
 //! 两个页面是同一窗口里的两个子 WebView，切换时互不重载（远程会话不中断）。
 //! 关闭窗口只是隐藏，托盘/菜单栏图标可再次打开；“退出”同时结束后台 rdesk-agent。
 //! 页面里都是网页（本机 Agent、服务器、App 自带的导航栏），不开放任何 Tauri 接口：
@@ -100,8 +102,37 @@ fn ensure_agent() {
     start_agent();
 }
 
-/// 服务器管理后台地址（由本机设置里的 ws(s):// 服务器地址换成 http(s)://）
+/// 上次打开远程管理时的服务器地址：换了服务器要重新加载（内置网页的地址不随服务器变）
+struct ConsoleServer(Mutex<Option<Url>>);
+
+/// 远程管理页地址：本机内置网页（/status.json 带 console_port 时），否则服务器的管理后台
 fn console_url() -> Option<Url> {
+    server_url()?;
+    proxy_url().or_else(server_url)
+}
+
+/// 本机 rdesk-agent 提供的内置管理后台网页
+fn proxy_url() -> Option<Url> {
+    let (_, body) = local_http("GET", "/status.json")?;
+    let port: u16 = body.split("\"console_port\":").nth(1)?.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+    Url::parse(&format!("http://127.0.0.1:{port}/")).ok()
+}
+
+/// 本机页面里指向服务器管理后台的链接 → 换成内置网页的同一路径（保留 #页面）
+fn to_proxy(u: Url) -> Url {
+    let (Some(srv), Some(px)) = (server_url(), proxy_url()) else { return u };
+    if u.origin() != srv.origin() {
+        return u;
+    }
+    let mut p = px;
+    p.set_path(u.path());
+    p.set_query(u.query());
+    p.set_fragment(u.fragment());
+    p
+}
+
+/// 服务器管理后台地址（由本机设置里的 ws(s):// 服务器地址换成 http(s)://）
+fn server_url() -> Option<Url> {
     let (_, body) = local_http("GET", "/config.json")?;
     let server = json_str(&body, "server")?;
     // 可填多台服务器（逗号分隔），管理后台打开第一台
@@ -322,7 +353,7 @@ fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option
     // 在独立线程里执行：可能从导航回调里调用，创建子 WebView 要等主线程
     std::thread::spawn(move || {
         if to == "console" {
-            let url = match url.or_else(console_url) {
+            let url = match url.map(to_proxy).or_else(console_url) {
                 Some(mut u) => {
                     let frag = take_fragment(&mut u);
                     *app.state::<ConsolePage>().0.lock().unwrap() = page.clone().or(frag);
@@ -335,9 +366,18 @@ fn switch_page(app: &AppHandle, to: &'static str, url: Option<Url>, page: Option
                     return;
                 }
             };
+            // 内置网页的地址不随服务器变：换了服务器也要重新加载
+            let srv = server_url();
+            let changed = {
+                let st = app.state::<ConsoleServer>();
+                let mut last = st.0.lock().unwrap();
+                let c = last.as_ref().map(|l| Some(l) != srv.as_ref()).unwrap_or(false);
+                *last = srv;
+                c
+            };
             match app.get_webview("console") {
                 Some(v) => {
-                    if v.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
+                    if changed || v.url().map(|u| u.origin() != url.origin()).unwrap_or(true) {
                         let _ = v.navigate(url);
                     } else if v.url().map(|u| u.path() == "/").unwrap_or(false) {
                         // 已在同一服务器的后台主页：直接切页面；在登录页时留到登录后（见 on_console_load）
@@ -442,6 +482,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_window(app)))
         .manage(Active(Mutex::new("local")))
         .manage(ConsolePage(Mutex::new(None)))
+        .manage(ConsoleServer(Mutex::new(None)))
         .setup(|app| {
             // 开机自启时带 --hidden：只在托盘 / 菜单栏运行，不弹窗口
             let hidden = std::env::args().any(|a| a == "--hidden");

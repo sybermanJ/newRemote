@@ -13,6 +13,7 @@
 //!   POST /theme       只保存色境（界面配色）设置（JSON，须带 X-Rdesk: 1）
 //!   GET /theme/realms.css、/theme/realm.js  色境样式与切换脚本（与管理后台同一份）
 //!   POST /quit        退出程序（须带 X-Rdesk: 1）
+//!   另在 端口+2（默认 47802）提供 App“远程管理”页的内置管理后台网页（见 webproxy.rs），/status.json 带 console_port
 //! 只监听回环地址；端口被占用时仅提示并跳过。
 
 use crate::stats::Local;
@@ -255,6 +256,9 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
         if desktop {
             #[cfg(feature = "server")]
             crate::hostsrv::spawn();
+            // App 的“远程管理”页：内置管理后台网页，接口转发到当前服务器
+            #[cfg(feature = "server")]
+            crate::webproxy::spawn(port.saturating_add(crate::webproxy::PORT_OFFSET), local.clone());
             let c = ctl.clone();
             tokio::spawn(crate::desktop::apply_worker(move || {
                 let _ = c.send(Ctl::Reload);
@@ -432,7 +436,11 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                         forbidden()
                     }
                 } else if path.starts_with("/status.json") {
-                    let v = local.lock().unwrap().to_json();
+                    let mut v = local.lock().unwrap().to_json();
+                    // App 据此打开内置的远程管理网页（旧版没有这个字段，App 就直接打开服务器）
+                    if cfg!(feature = "server") && desktop {
+                        v["console_port"] = (port.saturating_add(2)).into();
+                    }
                     ("200 OK", "application/json", v.to_string())
                 } else if path == "/" || path.starts_with("/?") {
                     ("200 OK", "text/html; charset=utf-8", PAGE.to_string())
