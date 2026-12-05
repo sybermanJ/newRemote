@@ -137,7 +137,7 @@
   <header class="tb">
     <h1 id="title">本机</h1><span class="sub" id="subtitle">rdesk 客户端在本机提供的页面，每秒刷新。命令行可用 rdesk-agent status 查看同样的内容。</span>
     <span class="grow"></span>
-    <div class="seg" id="setTabs" role="tablist" aria-label="设置分类" hidden><button data-tab="look" class="on" role="tab">外观</button><button data-tab="server" role="tab">服务器</button></div>
+    <div class="seg" id="setTabs" role="tablist" aria-label="设置分类" hidden><button data-tab="look" class="on" role="tab">外观</button><button data-tab="server" role="tab">服务器</button><button data-tab="host" role="tab" hidden>本机服务器</button></div>
     <a class="btn" id="console" target="_blank" rel="noopener" hidden>打开管理控制台</a>
     <button class="btn" id="toggle-setup" type="button" hidden><svg><use href="#i-gear"/></svg>设置</button>
     <button class="btn" id="back" type="button" hidden>返回本机</button>
@@ -217,6 +217,47 @@
             <div><input type="checkbox" id="f-autostart"> <label for="f-autostart" style="color:inherit">登录后在后台自动运行 rdesk</label></div>
             <div class="actions"><button class="btn pri" type="submit" id="save">保存并连接</button><span class="msg" id="msg"></span></div>
             <div class="hint" id="paths"></div>
+          </form>
+        </div>
+      </section>
+      <section class="sect" id="tab-host" hidden><h3>本机作为服务器</h3>
+        <div class="box">
+          <div class="row"><span class="k">状态</span><span class="v" id="h-state"><span class="na">未开启</span></span></div>
+          <div class="row" id="h-err-row" hidden><span class="k">错误</span><span class="v mono" id="h-err" style="white-space:pre-wrap"></span></div>
+          <div class="row" id="h-urls-row" hidden><span class="k">连接地址</span><span class="v" id="h-urls"></span></div>
+          <div class="row"><span class="k">说明</span><span class="v na">打开后这台电脑就是一台 rdesk 服务器：管理后台、设备接入、STUN/TURN 中继都在本机运行，其他电脑把“服务器地址”填成上面的连接地址即可接入。关掉 rdesk 服务器也随之停止。</span></div>
+        </div>
+        <h3 style="margin-top:10px">服务器设置</h3>
+        <div class="box">
+          <form class="setup" id="hostForm" autocomplete="off">
+            <label for="h-on">作为服务器</label>
+            <div><input type="checkbox" id="h-on"> <label for="h-on" style="color:inherit">在这台电脑上运行 rdesk 服务器</label></div>
+            <label for="h-port">端口</label>
+            <input type="text" id="h-port" inputmode="numeric" placeholder="8080">
+            <div class="hint">管理后台和设备接入用的 TCP 端口；其他电脑要能访问，防火墙需放行。</div>
+            <label for="h-user">管理员用户名</label>
+            <input type="text" id="h-user" placeholder="admin" maxlength="64">
+            <label for="h-pass">管理员密码</label>
+            <input type="password" id="h-pass" autocomplete="new-password">
+            <div class="hint" id="h-pass-hint">登录管理后台用，至少 8 位。</div>
+            <label for="h-self">本机连接</label>
+            <div><input type="checkbox" id="h-self"> <label for="h-self" style="color:inherit">本机也接入这台服务器（不改动“服务器”页的设置，关掉即恢复）</label></div>
+            <label for="h-turn">TURN 端口</label>
+            <input type="text" id="h-turn" inputmode="numeric" placeholder="3478">
+            <div class="hint">STUN/TURN 中继的 UDP 端口，0 表示不提供中继；中继还会用到 UDP 49160–49200。</div>
+            <label for="h-ip">公网 IP</label>
+            <input type="text" id="h-ip" placeholder="可选：在路由器 / 云主机 NAT 后面、要给外网设备中继时填写">
+            <label for="h-cl">加入集群</label>
+            <div><input type="checkbox" id="h-cl"> <label for="h-cl" style="color:inherit">与其他 rdesk 服务器组成集群（设备可连任意一台，ID 不变）</label></div>
+            <label for="h-key" class="hcl">集群密钥</label>
+            <input type="password" id="h-key" class="hcl" placeholder="与其他节点相同">
+            <label for="h-peers" class="hcl">种子节点</label>
+            <input type="text" id="h-peers" class="hcl" placeholder="已有节点的地址，例如 ws://1.2.3.4:8080；多个用逗号分隔">
+            <label for="h-url" class="hcl">本节点地址</label>
+            <input type="text" id="h-url" class="hcl" placeholder="">
+            <div class="hint hcl">其他节点和设备访问这台电脑用的地址；留空则用本机第一个局域网地址。</div>
+            <div class="actions"><button class="btn pri" type="submit" id="h-save">保存</button><a class="btn" id="h-admin" target="_blank" rel="noopener" hidden>打开管理后台</a><span class="msg" id="h-msg"></span></div>
+            <div class="hint" id="h-paths"></div>
           </form>
         </div>
       </section>
@@ -420,7 +461,7 @@ function rdeskShow(p, tab) {
 }
 function showTab(t) {
   for (const b of document.querySelectorAll('#setTabs button')) b.classList.toggle('on', b.dataset.tab === t);
-  $('#tab-look').hidden = t !== 'look'; $('#tab-server').hidden = t !== 'server';
+  $('#tab-look').hidden = t !== 'look'; $('#tab-server').hidden = t !== 'server'; $('#tab-host').hidden = t !== 'host';
 }
 $('#setTabs').onclick = e => { const b = e.target.closest('button'); if (b) showTab(b.dataset.tab); };
 $('#toggle-setup').onclick = () => rdeskShow('settings');
@@ -477,7 +518,7 @@ async function loadConfig() {
   if (c.theme) { rdeskTheme.set(c.theme); drawTheme(); }
   defaultServer = c.default_server || '';
   // 首次使用：预先填好内置的默认服务器，只需输入加入码
-  $('#f-server').value = c.server || defaultServer;
+  $('#f-server').value = (c.own_server ?? c.server) || defaultServer;
   $('#j-cur').textContent = c.domain_name ? `已加入：${c.domain_name}` : '';
   $('#j-title').textContent = c.configured ? '用加入码加入（或更换）团队' : '用加入码加入团队';
   joinHint();
@@ -504,7 +545,57 @@ async function loadConfig() {
   $('#welcome').hidden = c.configured;
   $('#setup-title').textContent = c.configured ? '服务器' : '开始使用';
   if (!c.configured) rdeskShow('settings', 'server');
+  hostRender(c.host || {}, true);
 }
+// ---- 本机作为服务器（POST /host） ----
+const hostStates = { off: ['', '未开启'], starting: ['warn-t', '正在启动…'], running: ['ok-t', '运行中'], failed: ['bad-t', '启动失败'] };
+let hostTimer = 0;
+function hostRender(h, fill) {
+  if (!h.supported) return;
+  document.querySelector('#setTabs [data-tab="host"]').hidden = false;
+  const [cls, txt] = hostStates[h.state] || hostStates.off;
+  $('#h-state').innerHTML = h.enabled || h.state !== 'off' ? `<span class="tag ${cls}">${txt}</span><span class="na">端口 ${h.port}${h.turn_port ? ' · TURN udp ' + h.turn_port : ''}</span>` : '<span class="na">未开启</span>';
+  $('#h-err-row').hidden = h.state !== 'failed'; $('#h-err').textContent = h.error || '';
+  $('#h-urls-row').hidden = !h.enabled;
+  $('#h-urls').innerHTML = (h.urls || []).map(u => `<span class="mono">${esc(u)}</span>`).join(' ') || '<span class="na">没有找到局域网地址</span>';
+  const admin = `http://127.0.0.1:${h.port}/`;
+  $('#h-admin').href = admin; $('#h-admin').hidden = h.state !== 'running';
+  if (fill) {
+    $('#h-on').checked = !!h.enabled; $('#h-port').value = h.port || ''; $('#h-turn').value = h.turn_port ?? '';
+    $('#h-ip').value = h.public_ip || ''; $('#h-self').checked = !!h.use_self;
+    $('#h-user').value = h.admin_user || 'admin'; $('#h-pass').value = '';
+    $('#h-pass').placeholder = h.admin_user ? '已设置（留空则不修改）' : '首次开启必须设置';
+    const cl = h.cluster || {};
+    $('#h-cl').checked = !!cl.on; $('#h-key').value = ''; $('#h-key').placeholder = cl.on ? '已设置（留空则不修改）' : '与其他节点相同';
+    $('#h-peers').value = (cl.peers || []).join(', '); $('#h-url').value = cl.url || '';
+    $('#h-url').placeholder = (h.urls || [])[0] || 'ws://本机地址:8080';
+    $('#h-paths').textContent = `数据目录：${h.data_dir} · 日志：${h.log_path}`;
+    hostCl();
+  }
+  // 启动过程中多刷新几次状态
+  clearTimeout(hostTimer);
+  if (h.enabled && h.state !== 'running') hostTimer = setTimeout(hostRefresh, 2000);
+}
+async function hostRefresh() {
+  try { const c = await (await fetch('/config.json', { cache: 'no-store' })).json(); hostRender(c.host || {}, false); } catch {}
+}
+function hostCl() { for (const e of document.querySelectorAll('.hcl')) e.hidden = !$('#h-cl').checked; }
+$('#h-cl').onchange = hostCl;
+$('#hostForm').onsubmit = async e => {
+  e.preventDefault();
+  const msg = $('#h-msg'); msg.className = 'msg'; msg.textContent = '正在保存…'; $('#h-save').disabled = true;
+  const n = (v, d) => v.trim() === '' ? d : Number(v.trim());
+  const body = { enabled: $('#h-on').checked, port: n($('#h-port').value, 8080), turn_port: n($('#h-turn').value, 3478), public_ip: $('#h-ip').value,
+    use_self: $('#h-self').checked, admin_user: $('#h-user').value, admin_pass: $('#h-pass').value,
+    cluster: { on: $('#h-cl').checked, key: $('#h-key').value, peers: $('#h-peers').value, url: $('#h-url').value } };
+  if (!Number.isInteger(body.port) || !Number.isInteger(body.turn_port)) { msg.className = 'msg err'; msg.textContent = '端口应为数字'; $('#h-save').disabled = false; return; }
+  try {
+    const r = await post('/host', body);
+    if (r.ok) { msg.className = 'msg ok'; msg.textContent = body.enabled ? '已保存，正在启动服务器…' : '已保存，服务器已停止'; await loadConfig(); setTimeout(() => { msg.textContent = ''; }, 3000); }
+    else { msg.className = 'msg err'; msg.textContent = r.error || '保存失败'; }
+  } catch { msg.className = 'msg err'; msg.textContent = '保存失败：rdesk 可能已退出'; }
+  $('#h-save').disabled = false;
+};
 let defaultServer = '', applyTimer = 0;
 async function post(path, body) {
   return (await fetch(path, { method: 'POST', headers: { 'X-Rdesk': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(body) })).json();

@@ -23,6 +23,8 @@ mod desktop;
 mod direct;
 #[cfg(feature = "agent")]
 mod files;
+#[cfg(all(feature = "agent", feature = "server"))]
+mod hostsrv;
 #[cfg(feature = "agent")]
 mod input;
 #[cfg(feature = "agent")]
@@ -69,9 +71,11 @@ async fn main() {
         // 仅服务端的瘦构建：任何名字都直接进入服务端
         if stem == "rdesk-server" || !cfg!(feature = "agent") {
             let args = if cmd == "server" { &rest } else { &all };
+            exit_with_parent();
             std::process::exit(server::run(args).await);
         }
         if cmd == "server" {
+            exit_with_parent();
             std::process::exit(server::run(&rest).await);
         }
     }
@@ -87,4 +91,31 @@ async fn main() {
         }
         agent::run(&cmd, rest).await;
     }
+}
+
+/// 桌面版“本机作为服务器”拉起的服务端子进程（RDESK_EXIT_WITH_PARENT=1）：
+/// 父进程（桌面版）退出或被结束时标准输入读到结尾，随之退出，不留下占着端口的孤儿进程。
+#[cfg(feature = "server")]
+fn exit_with_parent() {
+    if std::env::var("RDESK_EXIT_WITH_PARENT").as_deref() != Ok("1") {
+        return;
+    }
+    std::thread::spawn(|| {
+        use std::io::Read;
+        let mut buf = [0u8; 64];
+        let mut stdin = std::io::stdin();
+        loop {
+            match stdin.read(&mut buf) {
+                // 管道可能被设成了非阻塞（父进程用 tokio 拉起时）：稍后再读
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => {
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                }
+                r => {
+                    eprintln!("桌面版已退出，服务端随之退出（{r:?}）");
+                    std::process::exit(0);
+                }
+                Ok(_) => {}
+            }
+        }
+    });
 }

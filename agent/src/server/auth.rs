@@ -75,6 +75,27 @@ impl AdminAccount {
     }
 }
 
+/// 不经过运行中的服务端直接写 admin.json（桌面版“本机作为服务器”首次设置管理员账号用）。
+pub fn write_admin_file(path: &std::path::Path, user: &str, pass: &str) -> std::result::Result<(), String> {
+    check_creds(user, pass).map_err(|e| e.to_string())?;
+    let salt = rand_token(16);
+    let a = AdminAccount {
+        username: user.to_string(),
+        hash: hash_password(pass, &salt),
+        salt,
+        updated: util::rfc3339(std::time::SystemTime::now()),
+        ..Default::default()
+    };
+    let b = serde_json::to_vec_pretty(&a).map_err(|e| e.to_string())?;
+    util::write_private(path, &b).map_err(|e| format!("保存 {} 失败：{e}", path.display()))
+}
+
+/// 读 admin.json 里的用户名（文件不存在或不完整时为 None）。
+pub fn admin_file_user(path: &std::path::Path) -> Option<String> {
+    let a: AdminAccount = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    (!a.username.is_empty() && !a.hash.is_empty()).then_some(a.username)
+}
+
 pub struct Auth {
     admin: Mutex<AdminAccount>,
     admin_file: Option<PathBuf>,

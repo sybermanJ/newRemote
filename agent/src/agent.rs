@@ -1164,8 +1164,7 @@ pub async fn run(cmd: &str, rest: Vec<String>) {
         // 桌面版：每次连接前读一次本机页面保存的设置；还没设置时等用户在本机页面填写
         if desktop_mode || follow_desktop {
             let s = desktop::load();
-            cfg.server = s.server.clone();
-            cfg.token = s.token.clone();
+            (cfg.server, cfg.token) = s.effective();
             cfg.name = if s.name.trim().is_empty() { host_name.clone() } else { s.name.trim().to_string() };
             cfg.access = Access::parse(&s.access).unwrap_or(Access::Auto);
             {

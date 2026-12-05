@@ -74,7 +74,7 @@ fn stun_mapped(sock: &UdpSocket, server: SocketAddr) -> Option<SocketAddr> {
 
 /// 枚举可用的本机 IPv4 地址：排除回环、链路本地，以及代理/VPN 软件常用的
 /// 198.18.0.0/15 虚拟网段（Clash/Surge 等 TUN 模式），否则对端会拿到连不通的地址。
-fn host_ips() -> Vec<IpAddr> {
+pub(crate) fn host_ips() -> Vec<IpAddr> {
     let mut ips: Vec<IpAddr> = if_addrs::get_if_addrs()
         .unwrap_or_default()
         .into_iter()

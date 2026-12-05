@@ -1018,3 +1018,48 @@ mod tests {
         assert_eq!(host_only("10.0.0.1"), "10.0.0.1");
     }
 }
+
+/// 桌面版“本机作为服务器”用：不启动服务端，直接读写数据目录里的管理员账号与集群配置。
+pub mod local {
+    use std::path::Path;
+
+    /// 设置后台管理员账号（写 admin.json，PBKDF2 哈希）
+    pub fn set_admin(dir: &Path, user: &str, pass: &str) -> Result<(), String> {
+        super::auth::write_admin_file(&dir.join("admin.json"), user, pass)
+    }
+
+    /// 已设置的后台管理员用户名
+    pub fn admin_user(dir: &Path) -> Option<String> {
+        super::auth::admin_file_user(&dir.join("admin.json"))
+    }
+
+    /// 集群配置（cluster.json）：密钥、节点名、本节点地址、种子节点
+    #[derive(Default, Clone, Debug, PartialEq)]
+    pub struct Cluster {
+        pub key: String,
+        pub url: String,
+        pub peers: Vec<String>,
+    }
+
+    pub fn read_cluster(dir: &Path) -> Cluster {
+        let c: super::cluster::Conf = std::fs::read(dir.join("cluster.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        Cluster { key: c.key, url: c.url, peers: c.peers }
+    }
+
+    /// 写入集群配置，保留节点名等其他项
+    pub fn write_cluster(dir: &Path, c: &Cluster) -> Result<(), String> {
+        let path = dir.join("cluster.json");
+        let mut conf: super::cluster::Conf = std::fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        conf.key = c.key.clone();
+        conf.url = super::cluster::normalize_url(&c.url);
+        conf.peers = c.peers.iter().map(|p| super::cluster::normalize_url(p)).filter(|p| !p.is_empty()).collect();
+        let b = serde_json::to_vec_pretty(&conf).map_err(|e| e.to_string())?;
+        super::util::write_private(&path, &b).map_err(|e| format!("保存 {} 失败：{e}", path.display()))
+    }
+}

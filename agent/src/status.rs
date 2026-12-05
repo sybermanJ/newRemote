@@ -9,6 +9,7 @@
 //!   POST /config      保存设置并重连（JSON，须带 X-Rdesk: 1）
 //!   POST /join        用加入码/加入链接加入域：向服务器换取设备注册令牌，保存并重连（JSON，须带 X-Rdesk: 1）
 //!   POST /apply       没有加入码时提交加入申请 {domain,server} / 取消 {cancel:true}，后台任务等管理员批准后自动保存令牌并重连
+//!   POST /host        本机作为服务器：开关、端口、管理员账号、加入集群（JSON，须带 X-Rdesk: 1，见 hostsrv.rs）
 //!   POST /theme       只保存色境（界面配色）设置（JSON，须带 X-Rdesk: 1）
 //!   GET /theme/realms.css、/theme/realm.js  色境样式与切换脚本（与管理后台同一份）
 //!   POST /quit        退出程序（须带 X-Rdesk: 1）
@@ -75,9 +76,17 @@ async fn read_request(s: &mut tokio::net::TcpStream) -> Option<(String, Vec<u8>)
 /// GET /config.json：桌面版设置，不返回令牌本身
 fn config_json() -> serde_json::Value {
     let s = crate::desktop::load();
+    #[cfg(feature = "server")]
+    let host = crate::hostsrv::view(&s.host);
+    #[cfg(not(feature = "server"))]
+    let host = serde_json::json!({"supported": false});
     serde_json::json!({
         "configured": s.configured(),
-        "server": s.server,
+        // 实际连接的服务器（本机作为服务器并连自己时是本机地址；App 的“远程管理”用它）
+        "server": s.effective().0,
+        // 用户填写的服务器地址
+        "own_server": s.server,
+        "host": host,
         "default_server": crate::desktop::DEFAULT_SERVER,
         "domain_name": s.domain_name,
         "apply": s.apply.as_ref().map(|a| serde_json::json!({"domain": a.domain, "server": a.server, "status": a.status})),
@@ -118,6 +127,22 @@ fn save_config(body: &[u8]) -> Result<(), String> {
     crate::desktop::save(&s).map_err(|e| format!("{e:#}"))?;
     crate::desktop::set_autostart(s.autostart).map_err(|e| format!("设置已保存，但开机自启设置失败：{e:#}"))?;
     Ok(())
+}
+
+/// POST /host：本机作为服务器（需带服务端的完整构建）
+fn save_host(body: &[u8]) -> Result<(), String> {
+    #[cfg(feature = "server")]
+    {
+        let v: serde_json::Value = serde_json::from_slice(body).map_err(|_| "请求格式错误".to_string())?;
+        crate::hostsrv::save(&v)?;
+        crate::hostsrv::reload();
+        Ok(())
+    }
+    #[cfg(not(feature = "server"))]
+    {
+        let _ = body;
+        Err("这个版本不含服务端，不能作为服务器".into())
+    }
 }
 
 /// POST /join：兑换加入码（或加入链接）→ 保存服务器地址和域设备注册令牌 → 重连。
@@ -228,6 +253,8 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
         };
         println!("本机状态页：http://127.0.0.1:{port}/");
         if desktop {
+            #[cfg(feature = "server")]
+            crate::hostsrv::spawn();
             let c = ctl.clone();
             tokio::spawn(crate::desktop::apply_worker(move || {
                 let _ = c.send(Ctl::Reload);
@@ -341,6 +368,20 @@ pub fn spawn(port: u16, local: Arc<Mutex<Local>>, ctl: tokio::sync::mpsc::Unboun
                         forbidden()
                     } else {
                         let v = apply(&body).await.unwrap_or_else(|e| serde_json::json!({"ok": false, "error": e}));
+                        ("200 OK", "application/json", v.to_string())
+                    }
+                } else if desktop && req.starts_with("POST /host ") {
+                    // 本机作为服务器：保存设置，重启（或停止）服务端子进程，Agent 按新设置重连
+                    if !trusted {
+                        forbidden()
+                    } else {
+                        let v = match save_host(&body) {
+                            Ok(()) => {
+                                let _ = ctl.send(Ctl::Reload);
+                                serde_json::json!({"ok": true})
+                            }
+                            Err(e) => serde_json::json!({"ok": false, "error": e}),
+                        };
                         ("200 OK", "application/json", v.to_string())
                     }
                 } else if desktop && req.starts_with("POST /theme ") {

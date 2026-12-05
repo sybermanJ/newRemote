@@ -39,6 +39,45 @@ pub struct Settings {
     /// 界面色境（八套配色）：固定一套，或跟随系统浅色、深色各选一套。本机页、App 侧边栏、管理后台共用
     #[serde(default)]
     pub theme: Theme,
+    /// 本机作为服务器（桌面版拉起内置服务端子进程，见 hostsrv.rs）
+    #[serde(default)]
+    pub host: Host,
+}
+
+/// “本机作为服务器”设置。管理员账号与集群配置不在这里，存在服务端数据目录（admin.json、cluster.json）。
+#[derive(serde::Serialize, serde::Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct Host {
+    #[serde(default)]
+    pub enabled: bool,
+    /// 管理后台与设备接入的 TCP 端口，0 表示默认 8080
+    #[serde(default)]
+    pub port: u16,
+    /// STUN/TURN 的 UDP 端口：None 表示默认 3478，Some(0) 关闭
+    #[serde(default)]
+    pub turn_port: Option<u16>,
+    /// TURN 中继对外公网 IP（在 NAT 后面、要给外网设备中继时填写）
+    #[serde(default)]
+    pub public_ip: String,
+    /// 全局设备注册令牌（首次开启时随机生成）：本机连自己的服务器用
+    #[serde(default)]
+    pub agent_token: String,
+    /// 本机也连到这台服务器（不改动上面填写的服务器设置，关掉服务器即恢复）
+    #[serde(default)]
+    pub use_self: bool,
+}
+
+impl Host {
+    pub fn port(&self) -> u16 {
+        if self.port == 0 { 8080 } else { self.port }
+    }
+    pub fn turn_port(&self) -> u16 {
+        self.turn_port.unwrap_or(3478)
+    }
+    /// 本机连自己时用的地址与令牌
+    pub fn self_conn(&self) -> Option<(String, String)> {
+        (self.enabled && self.use_self && !self.agent_token.is_empty())
+            .then(|| (format!("ws://127.0.0.1:{}", self.port()), self.agent_token.clone()))
+    }
 }
 
 /// 浅色色境（与 server/web/theme/realm.js 一致）
@@ -88,7 +127,13 @@ impl Theme {
 
 impl Settings {
     pub fn configured(&self) -> bool {
-        !self.server.is_empty() && !self.token.is_empty()
+        let (server, token) = self.effective();
+        !server.is_empty() && !token.is_empty()
+    }
+
+    /// 实际连接的服务器与令牌：开了“本机作为服务器”并选择连自己时用本机服务器，否则用填写的设置
+    pub fn effective(&self) -> (String, String) {
+        self.host.self_conn().unwrap_or_else(|| (self.server.clone(), self.token.clone()))
     }
 }
 
@@ -647,6 +692,10 @@ pub fn set_autostart(on: bool) -> Result<()> {
     Ok(())
 }
 
+/// 测试里改 RDESK_DESKTOP_CONFIG 环境变量的用例互斥
+#[cfg(test)]
+pub static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -694,6 +743,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip() {
+        let _g = TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("rdesk-desktop-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("desktop.json");
@@ -708,6 +758,7 @@ mod tests {
             domain_name: "acme".into(),
             apply: None,
             theme: Theme::default(),
+            host: Host::default(),
         };
         save(&s).unwrap();
         assert_eq!(load(), s);
