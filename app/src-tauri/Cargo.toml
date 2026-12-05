@@ -1,6 +1,6 @@
 [package]
 name = "rdesk-app"
-version = "0.4.9"
+version = "0.4.10"
 edition = "2021"
 description = "rdesk 桌面版：本机状态与设置、远程管理其它终端"
 
