@@ -15,6 +15,10 @@
 - **Tailscale / Headscale**：虚拟内网不传组播，mDNS 收不到。客户端每分钟执行一次本机的 `tailscale status --json`
   （找不到命令就跳过），对在线节点的地址逐个连 47801 握手；装了 rdesk 且是本域的才会出现。Headscale 用的也是 tailscale 客户端，同样适用。
   虚拟内网只当网络载体，身份仍以我方设备证书为准（节点在 tailnet 里不代表就是本域设备）。
+  - macOS 的 Tailscale.app 本身兼任命令行：从 LaunchAgent/桌面版这类精简环境调用时它会以为要启动界面，退出码 0 却只输出
+    `The Tailscale GUI failed to start…`。调用时一律带环境变量 `TAILSCALE_BE_CLI=1` 强制命令行模式（0.4.9 及以前没带，Mac 上 Tailscale 发现不生效）。
+  - 本机状态页“附近的本域设备”下显示 Tailscale 探测情况：读节点列表失败的原因（未登录、命令输出不对），
+    以及每个在线节点的探测结果（探测中 / 没有运行新版 rdesk / 有 rdesk 但不是本域设备）；验证通过的出现在上面的设备列表里。
 - **ZeroTier**：ZeroTier 网络是二层网络、支持组播，mDNS 直接能在上面发现，不需要额外处理。
 - 每 2 分钟重新验证一次；被吊销、换了域、离开局域网的设备会从列表消失。
 - 实现：`agent/src/lan.rs`（mDNS 用纯 Rust 的 mdns-sd，不依赖系统库）。

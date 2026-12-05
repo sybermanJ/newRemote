@@ -110,8 +110,21 @@ pub struct Lan {
     port: Mutex<u16>,
     ready: Notify,
     error: Mutex<String>,
+    /// Tailscale 探测状态（本机状态页显示，便于排查“为什么没发现”）
+    ts: Mutex<TsState>,
     /// 接受直连控制时把连接交给谁（None = 不接受，例如被控策略为禁止）
     direct: Mutex<Option<mpsc::UnboundedSender<Direct>>>,
+}
+
+/// Tailscale 探测状态。
+#[derive(Default)]
+struct TsState {
+    /// 找到了 tailscale 客户端
+    found: bool,
+    /// 上次读取节点列表失败的原因（空 = 正常）
+    error: String,
+    /// 在线节点地址 → (节点名, 探测结果)
+    nodes: BTreeMap<IpAddr, (String, String)>,
 }
 
 /// 握手完成：对方证书内容、对方的 hello、连接本身。
@@ -164,7 +177,70 @@ impl Lan {
             "port": *self.port.lock().unwrap(),
             "error": *self.error.lock().unwrap(),
             "peers": self.peers(),
+            "tailscale": self.ts_json(),
         })
+    }
+
+    fn ts_json(&self) -> serde_json::Value {
+        let t = self.ts.lock().unwrap();
+        serde_json::json!({
+            "found": t.found,
+            "error": t.error,
+            "nodes": t.nodes.iter().map(|(ip, (host, r))| serde_json::json!({"ip": ip.to_string(), "host": host, "result": r})).collect::<Vec<_>>(),
+        })
+    }
+
+    /// 记下对某个 tailnet 节点的探测结果（不是 tailnet 节点则忽略）。
+    fn ts_result(&self, ip: IpAddr, r: &str) {
+        if let Some(n) = self.ts.lock().unwrap().nodes.get_mut(&ip) {
+            n.1 = r.to_string();
+        }
+    }
+
+    /// 更新 tailscale 节点列表，返回要探测的地址。
+    fn ts_update(&self, r: Result<Option<Vec<(IpAddr, String)>>, String>) -> Vec<SocketAddr> {
+        let mut t = self.ts.lock().unwrap();
+        let nodes = match r {
+            Ok(None) => {
+                *t = TsState::default();
+                Vec::new()
+            }
+            Err(e) => {
+                if t.error != e {
+                    eprintln!("Tailscale 探测：{e}");
+                }
+                t.found = true;
+                t.error = e;
+                t.nodes.clear();
+                Vec::new()
+            }
+            Ok(Some(n)) => {
+                if !t.error.is_empty() || !t.found {
+                    println!("Tailscale 探测：{} 个在线节点", n.len());
+                }
+                t.found = true;
+                t.error.clear();
+                let old = std::mem::take(&mut t.nodes);
+                for (ip, host) in &n {
+                    let r = old
+                        .get(ip)
+                        .map(|o| o.1.clone())
+                        .unwrap_or_else(|| "探测中".into());
+                    t.nodes.insert(*ip, (host.clone(), r));
+                }
+                n
+            }
+        };
+        drop(t);
+        let mut eps = self.endpoints.lock().unwrap();
+        eps.retain(|k, _| !k.starts_with("ts:"));
+        let mut new = Vec::new();
+        for (ip, _) in nodes {
+            let a = SocketAddr::new(ip, PORT);
+            eps.insert(format!("ts:{ip}"), a);
+            new.push(a);
+        }
+        new
     }
 
     fn add_peer(&self, cl: &cert::Claims, h: &serde_json::Value, addr: IpAddr) {
@@ -356,8 +432,8 @@ pub async fn handshake_client(
 ) -> Result<Met, String> {
     let s = tokio::time::timeout(TIMEOUT, TcpStream::connect(addr))
         .await
-        .map_err(|_| "连接超时".to_string())?;
-    let mut c = Conn::new(s.map_err(|e| e.to_string())?);
+        .map_err(|_| "连接失败：超时".to_string())?;
+    let mut c = Conn::new(s.map_err(|e| format!("连接失败：{e}"))?);
     let run = async {
         let na = nonce();
         let mut h = hello_msg(me, &na, port);
@@ -487,16 +563,7 @@ pub fn spawn(lan: Arc<Lan>) {
             tokio::select! {
                 _ = ts_tick.tick() => {
                     // Tailscale/Headscale 的虚拟内网不传组播（mDNS 收不到）：向本机 tailscale 要在线节点，逐个握手探测
-                    let Some(ips) = tailscale_peers().await else { continue };
-                    let mut eps = lan.endpoints.lock().unwrap();
-                    eps.retain(|k, _| !k.starts_with("ts:"));
-                    let mut new = Vec::new();
-                    for ip in ips {
-                        let a = SocketAddr::new(ip, PORT);
-                        eps.insert(format!("ts:{ip}"), a);
-                        new.push(a);
-                    }
-                    drop(eps);
+                    let new = lan.ts_update(tailscale_peers().await);
                     for a in new {
                         check(&lan, a);
                     }
@@ -533,7 +600,17 @@ fn check(lan: &Arc<Lan>, addr: SocketAddr) {
     tokio::spawn(async move {
         let Some(me) = lan.identity() else { return };
         let port = *lan.port.lock().unwrap();
-        match handshake_client(addr, &me, "", port).await {
+        let r = handshake_client(addr, &me, "", port).await;
+        lan.ts_result(
+            addr.ip(),
+            match &r {
+                Ok(_) => "已验证",
+                Err(e) if e == "是本机" => "是本机",
+                Err(e) if e.starts_with("连接失败") => "没有运行新版 rdesk（47801 端口连不上）",
+                Err(_) => "有 rdesk，但不是本域设备（或证书无效）",
+            },
+        );
+        match r {
             Ok(m) => lan.add_peer(&m.cl, &m.hello, addr.ip()),
             Err(e) if e != "是本机" => {
                 // 验证不通过（别的域、被吊销、不是 rdesk）：不显示；之前验证过的这次去掉
@@ -548,32 +625,49 @@ fn check(lan: &Arc<Lan>, addr: SocketAddr) {
 /// 多久向 tailscale 要一次节点列表
 const TS_POLL: Duration = Duration::from_secs(60);
 
-/// 本机 tailscale 客户端看到的在线节点地址（没装 tailscale 或没登录时为 None）。
-async fn tailscale_peers() -> Option<Vec<IpAddr>> {
+/// 本机 tailscale 客户端看到的在线节点（地址, 节点名）。
+/// Ok(None)：没装 tailscale；Err：装了但读不到节点列表（未登录、未连接、命令输出不对）。
+async fn tailscale_peers() -> Result<Option<Vec<(IpAddr, String)>>, String> {
     let run = tokio::task::spawn_blocking(|| {
+        let mut err = None;
         for bin in TS_BINS {
             let mut cmd = std::process::Command::new(bin);
             cmd.args(["status", "--json"])
+                // macOS 的 Tailscale.app 同一个程序既是界面也是命令行：从 LaunchAgent 等精简环境里调用时
+                // 它会当成要启动界面，退出码 0 却只输出“The Tailscale GUI failed to start…”。这个变量强制命令行模式。
+                .env("TAILSCALE_BE_CLI", "1")
                 .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null());
+                .stderr(std::process::Stdio::piped());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
                 cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW：不闪控制台窗口
             }
-            if let Ok(o) = cmd.output() {
-                if o.status.success() {
-                    return Some(o.stdout);
+            let Ok(o) = cmd.output() else { continue };
+            match parse_tailscale(&o.stdout) {
+                Ok(n) => return Ok(Some(n)),
+                Err(e) => {
+                    let msg = String::from_utf8_lossy(if o.stdout.trim_ascii().is_empty() {
+                        &o.stderr
+                    } else {
+                        &o.stdout
+                    });
+                    let msg: String = msg.trim().chars().take(160).collect();
+                    err.get_or_insert(if e.is_empty() {
+                        format!("tailscale 命令输出无法识别：{msg}")
+                    } else {
+                        e
+                    });
                 }
             }
         }
-        None
+        err.map_or(Ok(None), Err)
     });
-    let out = tokio::time::timeout(Duration::from_secs(10), run)
-        .await
-        .ok()?
-        .ok()??;
-    parse_tailscale(&out)
+    match tokio::time::timeout(Duration::from_secs(10), run).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(_)) => Err("tailscale 命令异常退出".into()),
+        Err(_) => Err("tailscale 命令超时".into()),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -588,14 +682,18 @@ const TS_BINS: &[&str] = &["tailscale", r"C:\Program Files\Tailscale\tailscale.e
 #[cfg(not(any(target_os = "macos", windows)))]
 const TS_BINS: &[&str] = &["tailscale", "/usr/bin/tailscale", "/usr/sbin/tailscale"];
 
-/// 解析 `tailscale status --json`：在线节点的 IPv4 地址（优先）或第一个地址。
-fn parse_tailscale(b: &[u8]) -> Option<Vec<IpAddr>> {
-    let v: serde_json::Value = serde_json::from_slice(b).ok()?;
-    if v["BackendState"].as_str().is_some_and(|s| s != "Running") {
-        return None;
+/// 解析 `tailscale status --json`：在线节点的 IPv4 地址（优先）或第一个地址，及节点名。
+/// 不是 JSON 时返回空错误串（由调用方附上命令输出）。
+fn parse_tailscale(b: &[u8]) -> Result<Vec<(IpAddr, String)>, String> {
+    let v: serde_json::Value = serde_json::from_slice(b).map_err(|_| String::new())?;
+    if let Some(st) = v["BackendState"].as_str().filter(|s| *s != "Running") {
+        return Err(format!("Tailscale 未连接（状态 {st}）"));
     }
     let mut out = Vec::new();
-    for p in v["Peer"].as_object()?.values().take(1024) {
+    let Some(peers) = v["Peer"].as_object() else {
+        return Ok(out);
+    };
+    for p in peers.values().take(1024) {
         if p["Online"] == false {
             continue;
         }
@@ -604,10 +702,14 @@ fn parse_tailscale(b: &[u8]) -> Option<Vec<IpAddr>> {
             .map(|a| a.iter().filter_map(|x| x.as_str()?.parse().ok()).collect())
             .unwrap_or_default();
         if let Some(ip) = ips.iter().find(|i| i.is_ipv4()).or(ips.first()) {
-            out.push(*ip);
+            let host = p["HostName"]
+                .as_str()
+                .or(p["DNSName"].as_str())
+                .unwrap_or("");
+            out.push((*ip, host.chars().take(64).collect()));
         }
     }
-    Some(out)
+    Ok(out)
 }
 
 enum Found {
@@ -810,16 +912,54 @@ mod tests {
         assert_eq!(
             ips,
             vec![
-                "100.101.102.103".parse::<IpAddr>().unwrap(),
-                "fd7a:115c:a1e0::5".parse().unwrap()
+                (
+                    "100.101.102.103".parse::<IpAddr>().unwrap(),
+                    "mac".to_string()
+                ),
+                ("fd7a:115c:a1e0::5".parse().unwrap(), "v6".to_string())
             ]
         );
-        assert!(parse_tailscale(br#"{"BackendState":"NeedsLogin","Peer":{}}"#).is_none());
-        assert!(parse_tailscale(b"not json").is_none());
+        assert!(
+            parse_tailscale(br#"{"BackendState":"NeedsLogin","Peer":{}}"#)
+                .unwrap_err()
+                .contains("NeedsLogin")
+        );
+        // macOS 精简环境下 Tailscale.app 退出码 0 但输出的是文字
+        assert_eq!(
+            parse_tailscale(b"The Tailscale GUI failed to start: ...").unwrap_err(),
+            ""
+        );
+        assert!(parse_tailscale(br#"{"BackendState":"Running"}"#)
+            .unwrap()
+            .is_empty());
         assert_eq!(via_of("100.101.102.103".parse().unwrap()), "Tailscale");
         assert_eq!(via_of("fd7a:115c:a1e0::5".parse().unwrap()), "Tailscale");
         assert_eq!(via_of("100.128.0.1".parse().unwrap()), "局域网");
         assert_eq!(via_of("192.168.1.9".parse().unwrap()), "局域网");
+    }
+
+    #[test]
+    fn tailscale_state() {
+        let lan = Lan::new();
+        let ip: IpAddr = "100.109.159.37".parse().unwrap();
+        assert!(lan.ts_update(Ok(None)).is_empty());
+        assert_eq!(lan.ts_json()["found"], false);
+        // 读取失败：状态页显示原因，不探测
+        assert!(lan
+            .ts_update(Err("tailscale 命令输出无法识别：x".into()))
+            .is_empty());
+        assert_eq!(lan.ts_json()["error"], "tailscale 命令输出无法识别：x");
+        // 恢复后探测在线节点，结果按地址记下，下次刷新列表时保留
+        let eps = lan.ts_update(Ok(Some(vec![(ip, "mac".into())])));
+        assert_eq!(eps, vec![SocketAddr::new(ip, PORT)]);
+        assert_eq!(lan.ts_json()["nodes"][0]["result"], "探测中");
+        lan.ts_result(ip, "已验证");
+        lan.ts_update(Ok(Some(vec![(ip, "mac".into())])));
+        let j = lan.ts_json();
+        assert_eq!(j["error"], "");
+        assert_eq!(j["nodes"][0]["result"], "已验证");
+        assert_eq!(j["nodes"][0]["host"], "mac");
+        assert_eq!(lan.endpoints.lock().unwrap().len(), 1);
     }
 
     #[test]

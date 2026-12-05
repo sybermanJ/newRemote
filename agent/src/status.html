@@ -280,8 +280,15 @@ function render(d) {
     : lan.peers.length ? lan.peers.map(p => row(esc(p.name || '—'), `<span class="mono">${esc(fmtId(p.id))}</span> · ${esc(p.addr)}${p.via && p.via !== '局域网' ? ' · ' + esc(p.via) : ''}${yes('已验证')}`,
         `证书指纹 ${p.fp}${p.domain ? '，域 ' + p.domain : ''}`)).join('')
     : row('局域网发现', lan.error ? `<span class="err">${esc(lan.error)}</span>` : na('同一局域网或 Tailscale 网络里暂未发现本域的其他设备'), `监听端口 ${lan.port}，mDNS 服务 _rdesk._tcp；装了 Tailscale 时也探测 tailnet 里的节点`);
+  // Tailscale 探测：列出 tailnet 里没验证通过的节点和原因，便于排查“为什么没发现”
+  const ts = lan?.ready && lan.tailscale;
+  const tsRows = !ts?.found ? ''
+    : ts.error ? row('Tailscale', `<span class="err">${esc(ts.error)}</span>`, '读取本机 tailscale 节点列表失败，tailnet 里的设备不会被发现')
+    : row('Tailscale', `${ts.nodes.length} 个在线节点`, '每分钟读取本机 tailscale 的节点列表，逐个连 47801 端口互验证书')
+      + ts.nodes.filter(n => n.result !== '已验证' && n.result !== '是本机').slice(0, 30)
+          .map(n => row(esc(n.host || n.ip), `<span class="mono">${esc(n.ip)}</span> · <span class="na">${esc(n.result)}</span>`)).join('');
   $('#groups').innerHTML = sect('连接', conn) + sect('权限与能力', caps)
-    + (lan ? sect(`附近的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows, lan.peers?.length ? ' <a class="btn sm" href="/remote/" style="margin-left:auto" title="不经服务器，直接远程这些设备">直连控制台</a>' : '') : '');
+    + (lan ? sect(`附近的本域设备${lan.peers?.length ? ' · ' + lan.peers.length : ''}`, lanRows + tsRows, lan.peers?.length ? ' <a class="btn sm" href="/remote/" style="margin-left:auto" title="不经服务器，直接远程这些设备">直连控制台</a>' : '') : '');
   // 正在进行的画面会话：连接质量
   $('#streams').innerHTML = d.streams.map(s => {
     const a = s.agent || {}, w = s.view || {};
