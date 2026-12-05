@@ -42,6 +42,16 @@ async function paste(page, build) {
   let [ok, s] = await waitRemote(s => s.includes('text 你好 rich') && s.includes('<b>你好</b> rich'));
   check('本机→远端 富文本', ok, s);
 
+  // 1b) 真按 Ctrl+V：焦点先移到隐藏输入框接住粘贴（Safari/App 只在可编辑元素上粘贴），之后还给画面
+  try {
+    await page.evaluate(() => navigator.clipboard.writeText('真按键粘贴'));
+    await page.locator('#cv').click({ position: { x: 50, y: 50 } });
+    await page.keyboard.press('Control+V');
+    [ok, s] = await waitRemote(s => s.includes('text 真按键粘贴'));
+    const back = await page.evaluate(() => document.activeElement === cv);
+    check('本机→远端 真按 Ctrl+V', ok && back, s + ' focus=' + back);
+  } catch (e) { check('本机→远端 真按 Ctrl+V', false, String(e).split('\n')[0]); }
+
   // 2) 本机 → 远端：图片（粘贴截图）
   await paste(page, async dt => {
     const c = document.createElement('canvas'); c.width = 37; c.height = 21;

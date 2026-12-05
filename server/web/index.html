@@ -1155,15 +1155,33 @@ function keyMsg(type, e) {
   return { type, key, code };
 }
 // 粘贴：本机 Ctrl/⌘+V 时不直接转发按键，而是等浏览器的 paste 事件拿到本机剪贴板内容（文字/富文本/图片/文件），
-// 写入远端剪贴板后由被控端按一次粘贴键；什么也拿不到时照常转发按键
+// 写入远端剪贴板后由被控端按一次粘贴键；什么也拿不到时照常转发组合键。
+// Safari、桌面 App（WKWebView/WebView2）只在可编辑元素上执行“粘贴”并触发 paste 事件，画面（video/canvas）上按 ⌘V 什么也不发生，
+// 所以按下粘贴键时先把焦点移到一个看不见的输入框（pasteSink），粘贴进去后再把焦点还给画面
 let pasteArmed = null;
 const isPasteKey = e => e.code === 'KeyV' && (isMacCtl ? e.metaKey : e.ctrlKey) && !e.altKey && !e.shiftKey;
+const pasteSink = document.createElement('textarea');
+pasteSink.setAttribute('aria-hidden', 'true'); pasteSink.tabIndex = -1;
+pasteSink.style.cssText = 'position:fixed;left:-1000px;top:0;width:10px;height:10px;opacity:0;pointer-events:none';
+document.body.appendChild(pasteSink);
+function pasteDone(ev) {
+  clearTimeout(ev.timer);
+  if (pasteArmed === ev) pasteArmed = null;
+  pasteSink.value = '';
+  if (ev.back && document.activeElement === pasteSink) ev.back.focus({ preventScroll: true });
+}
 document.addEventListener('paste', e => {
   if (!pasteArmed || $('#session').hidden) return;
-  const ev = pasteArmed; pasteArmed = null; clearTimeout(ev.timer);
+  const ev = pasteArmed;
   e.preventDefault();
-  if (!sendClipData(e.clipboardData, true)) { wsSend(keyMsg('key_down', ev.e)); wsSend(keyMsg('key_up', ev.e)); }
+  if (!sendClipData(e.clipboardData, true)) pasteKeys();
+  pasteDone(ev);
 });
+// 拿不到本机剪贴板时照常把粘贴组合键发给远端（焦点移走时远端按键已全部松开，所以连修饰键一起发）
+function pasteKeys() {
+  const mod = isMacCtl ? { key: 'Meta', code: 'MetaLeft' } : { key: 'Control', code: 'ControlLeft' }, v = { key: 'v', code: 'KeyV' };
+  wsSend(keyMsg('key_down', mod)); wsSend(keyMsg('key_down', v)); wsSend(keyMsg('key_up', v)); wsSend(keyMsg('key_up', mod));
+}
 // 把一次粘贴拿到的本机剪贴板内容发到远端剪贴板；返回是否发了东西
 // - 有文件且没有文字（或文字只是文件名，如访达里复制文件）：单张图片按图片发，其余作为文件传过去
 // - 否则发文字，带上富文本 HTML（Word/网页里复制的格式）
@@ -1222,10 +1240,11 @@ for (const el of [vid, cv]) {
   }, { passive: false });
   el.addEventListener('keydown', e => {
     if (e.isComposing) return;
-    if (isPasteKey(e) && !e.repeat) {   // 不 preventDefault，让浏览器触发 paste 事件
-      const ev = { e: { key: e.key, code: e.code } };
-      ev.timer = setTimeout(() => { if (pasteArmed === ev) { pasteArmed = null; wsSend(keyMsg('key_down', ev.e)); wsSend(keyMsg('key_up', ev.e)); } }, 400);
+    if (isPasteKey(e) && !e.repeat) {   // 不 preventDefault，让浏览器在 pasteSink 上执行粘贴、触发 paste 事件
+      const ev = { back: el };
+      ev.timer = setTimeout(() => { if (pasteArmed === ev) { pasteKeys(); pasteDone(ev); } }, 400);
       pasteArmed = ev;
+      pasteSink.value = ''; pasteSink.focus({ preventScroll: true });
       return;
     }
     wsSend(keyMsg('key_down', e)); e.preventDefault();
